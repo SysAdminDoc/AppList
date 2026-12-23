@@ -17,6 +17,7 @@ from .bundles import describe_coverage, validate_restore_bundle
 from .compliance import check_requirements, describe_report, read_requirements
 from .exports import (
     count_without_winget_package,
+    describe_gaps,
     redact_diagnostics,
     write_txt_export,
     write_csv_export,
@@ -297,9 +298,9 @@ def run_cli(argv: List[str]) -> int:
             )
         elif export_format in {"winget", "ps1"}:
             result = writers[export_format](
-                apps, str(output_path), redacted=args.redact, exact_versions=args.exact_versions,
+                apps, str(output_path), diagnostics, redacted=args.redact, exact_versions=args.exact_versions,
             )
-        elif export_format in {"txt", "markdown", "json", "html"}:
+        elif export_format in {"txt", "markdown", "json", "html", "pip", "choco"}:
             result = writers[export_format](apps, str(output_path), diagnostics, redacted=args.redact)
         else:
             result = writers[export_format](apps, str(output_path), redacted=args.redact)
@@ -317,6 +318,9 @@ def run_cli(argv: List[str]) -> int:
         left_out = count_without_winget_package(apps, args.redact)
         if left_out:
             print(f"Left out {left_out} of {len(apps)} rows that winget has no package for.")
+    gaps = describe_gaps(diagnostics, export_format)
+    if gaps:
+        print(f"Warning: {gaps}", file=sys.stderr)
 
     if args.emit_diagnostics:
         diag_path = Path(args.emit_diagnostics).expanduser()

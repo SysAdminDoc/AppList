@@ -7,7 +7,8 @@ All notable changes to AppList will be documented in this file.
 ### Added
 - "Compare with File" in the Tools menu compares your scan with a saved AppList JSON export, or two exports with each other, so you can compare two PCs.
 - AppList keeps a scan ledger of your last 50 scans in `%APPDATA%\AppList\scan-ledger.json`. For every source it has the start and end time, how many rows came back, which programs were asked, how they ended, and why anything is missing. Scan Diagnostics shows it and saves it as text or JSON.
-- Scan Diagnostics points out a source that found less than half of what it did the last time it worked.
+- Restore files say when the scan couldn't fully read a source they depend on. The Winget, pip, Chocolatey and PowerShell files open with a warning that names it, so do `restore-commands.ps1` and `unmatched-skipped.md` in a bundle, and the export message repeats it.
+- A source that finds less than half of what it did the last time it worked counts as not fully read, and Scan Diagnostics gives both numbers.
 - `--compliance` takes a JSON policy that can ask for a publisher, a lowest and highest version, a source, a scope and an architecture. The report gives the matching install and the reason for every pass and fail.
 - winget packages that no other source lists get a row of their own on every PC. That used to need the `Microsoft.WinGet.Client` module.
 - `--exact-versions` makes Winget and restore bundle exports ask for the versions you had. Without it winget installs the newest ones, as before.
@@ -34,6 +35,8 @@ All notable changes to AppList will be documented in this file.
 - The PowerShell install script gets the newest version of each winget package. Add `--exact-versions` for the versions you had.
 
 ### Fixed
+- `unmatched-skipped.md` no longer says every app can be restored when part of the scan failed.
+- When Windows answers a question about drivers, features, tasks, Store apps or WSL with nothing at all, the scan says so. It used to look the same as having none. A PC with no WSL distributions doesn't get a warning for that anymore.
 - Programs you installed normally no longer show up a second time as "Desktop (Unregistered)" or "Portable". AppList now checks each folder against the install location, icon and uninstaller that every installed program registers. Packages that register no folder at all are matched by name and version.
 - Every Store app is listed. AppList used to go by the last word of the package name, so apps that shared one hid each other, and an app with "framework" in its name was taken for a shared library.
 - Shared libraries that Store apps bring along stay out of the list. Many of them used to get in.

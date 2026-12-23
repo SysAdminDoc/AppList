@@ -25,6 +25,8 @@ from .commands import NOT_A_PACKAGE, appx_family_name, ps_quote, system_path, wi
 from .services import read_service_states, resolve_text
 from .constants import (
     ADMIN_ONLY_SOURCES,
+    LIST_OR_FAIL,
+    READ_FULLY,
     REGISTRY_PATHS,
     ROW_SOURCES,
     SCAN_SCOPES,
@@ -239,10 +241,12 @@ class ApplicationScanner:
             self._active_diagnostic.warnings.append(message)
         print(f"Warning: {message}", file=sys.stderr)
 
-    def _note_coverage(self, reason: str):
+    def _note_coverage(self, reason: str, skipped: bool = False):
         """Say why the current source has less than everything, when it knows better than the default."""
         if self._active_diagnostic is not None:
             self._active_diagnostic.coverage_reason = reason
+            if skipped:
+                self._active_diagnostic.status = "skipped"
 
     @staticmethod
     def _decode_command_output(value) -> str:
@@ -408,6 +412,17 @@ class ApplicationScanner:
             [program, "-NoProfile", *options, "-Command", utf8 + script], timeout=timeout, label=label
         )
 
+    def _read_rows(self, result: subprocess.CompletedProcess, label: str) -> List[Dict[str, object]]:
+        """Return the rows a script printed as JSON. A script that failed has a warning already."""
+        if result.returncode != 0:
+            return []
+        if not (result.stdout or "").strip():
+            # With nothing to list, these scripts print an empty list.
+            self._log_warning(f"{label} gave an empty answer")
+            return []
+        rows = json.loads(result.stdout)
+        return rows if isinstance(rows, list) else [rows]
+
     def _next_stage(self, label: str) -> str:
         self._scan_stage_index += 1
         return f"Phase {self._scan_stage_index}/{self._scan_stage_total}: {label}"
@@ -431,7 +446,7 @@ class ApplicationScanner:
             return "A program it asked took too long"
         if diagnostic.warnings:
             return "Part of it couldn't be read" if diagnostic.row_count else "Nothing could be read from it"
-        return "Read without problems"
+        return READ_FULLY
 
     def _run_diagnostic_step(self, key: str, scanner: Callable[[], List[Application]]) -> List[Application]:
         diagnostic = self._add_diagnostic(key, "running")
@@ -637,17 +652,12 @@ class ApplicationScanner:
         apps: List[Application] = []
         try:
             result = self._run_powershell(
-                "Get-WindowsOptionalFeature -Online | Where-Object {$_.State -eq 'Enabled'} | "
-                "Select-Object FeatureName | ConvertTo-Json",
+                LIST_OR_FAIL + "@(Get-WindowsOptionalFeature -Online | "
+                "Where-Object {$_.State -eq 'Enabled'} | Select-Object FeatureName)",
                 timeout=30,
                 label="Windows optional features",
             )
-            if result.returncode != 0 or not (result.stdout or "").strip():
-                return apps
-            data = json.loads(result.stdout)
-            if isinstance(data, dict):
-                data = [data]
-            for feat in data:
+            for feat in self._read_rows(result, "Windows optional features"):
                 name = str(feat.get("FeatureName", "")).strip()
                 if not name:
                     continue
@@ -673,7 +683,10 @@ class ApplicationScanner:
                 timeout=30,
                 label="Driver inventory",
             )
-            if result.returncode != 0 or not (result.stdout or "").strip():
+            if result.returncode != 0:
+                return apps
+            if not (result.stdout or "").strip():
+                self._log_warning("Driver inventory gave an empty answer")
                 return apps
 
             current: Dict[str, str] = {}
@@ -726,6 +739,15 @@ class ApplicationScanner:
             self._log_warning(f"Drivers couldn't be listed: {e}")
         return apps
 
+    @staticmethod
+    def _has_wsl_distros() -> bool:
+        """Tell whether WSL has any distribution registered for this user."""
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Lxss") as key:
+                return any(_GUID.fullmatch(winreg.EnumKey(key, i)) for i in range(winreg.QueryInfoKey(key)[0]))
+        except OSError:
+            return False
+
     def scan_wsl_distros(self) -> List[Application]:
         """Scan WSL distributions via wsl --list --verbose."""
         apps: List[Application] = []
@@ -734,6 +756,7 @@ class ApplicationScanner:
                 ["wsl", "--list", "--verbose"],
                 timeout=15,
                 label="WSL inventory",
+                warn=False,
             )
             output = (
                 result.stdout
@@ -741,6 +764,13 @@ class ApplicationScanner:
                 else self._decode_command_output(result.stdout)
             )
             if result.returncode != 0 or not output.strip():
+                # wsl.exe also calls it an error when there's nothing to list.
+                if not self._has_wsl_distros():
+                    self._note_coverage("This user has no WSL distributions")
+                elif result.returncode != 0:
+                    self._log_warning(describe_failure("WSL inventory", result))
+                else:
+                    self._log_warning("WSL inventory gave an empty answer")
                 return apps
 
             for line in output.splitlines():
@@ -828,18 +858,12 @@ class ApplicationScanner:
         apps: List[Application] = []
         try:
             result = self._run_powershell(
-                "Get-ScheduledTask | Where-Object {$_.State -ne 'Disabled'} | "
-                "Select-Object TaskName, TaskPath, State, "
-                "@{Name='Author';Expression={$_.Author}} | ConvertTo-Json -Depth 2",
+                LIST_OR_FAIL + "@(Get-ScheduledTask | Where-Object {$_.State -ne 'Disabled'} | "
+                "Select-Object TaskName, TaskPath, State, @{Name='Author';Expression={$_.Author}})",
                 timeout=45,
                 label="Scheduled tasks",
             )
-            if result.returncode != 0 or not (result.stdout or "").strip():
-                return apps
-            data = json.loads(result.stdout)
-            if isinstance(data, dict):
-                data = [data]
-            for task in data:
+            for task in self._read_rows(result, "Scheduled tasks"):
                 if self._cancelled:
                     break
                 task_name = str(task.get("TaskName") or "").strip()
@@ -875,19 +899,16 @@ class ApplicationScanner:
         apps: List[Application] = []
         try:
             result = self._run_powershell(
-                "Get-AppxProvisionedPackage -Online | Select-Object DisplayName, "
-                "PublisherId, Version, PackageName | ConvertTo-Json -Depth 2",
+                LIST_OR_FAIL + "@(Get-AppxProvisionedPackage -Online | "
+                "Select-Object DisplayName, PublisherId, Version, PackageName)",
                 timeout=60,
                 label="Provisioned packages",
             )
-            if result.returncode != 0 or not (result.stdout or "").strip():
+            if result.returncode != 0:
                 if "elevat" in (result.stderr or "").lower() or "administrator" in (result.stderr or "").lower():
                     self._log_warning("Provisioned package scan needs administrator rights; skipped.")
                 return apps
-            data = json.loads(result.stdout)
-            if isinstance(data, dict):
-                data = [data]
-            for pkg in data:
+            for pkg in self._read_rows(result, "Provisioned packages"):
                 if self._cancelled:
                     break
                 display = str(pkg.get("DisplayName") or "").strip()
@@ -1643,12 +1664,7 @@ class ApplicationScanner:
 
         try:
             result = self._run_powershell(STORE_SCRIPT, timeout=60, label="Microsoft Store")
-            if result.returncode != 0 or not result.stdout.strip():
-                return apps
-            packages = json.loads(result.stdout)
-            if not isinstance(packages, list):
-                packages = [packages]
-            packages = [package for package in packages if package.get("Name")]
+            packages = [package for package in self._read_rows(result, "Microsoft Store") if package.get("Name")]
             for package in packages:
                 family = package.get("PackageFamilyName") or appx_family_name(package.get("PackageFullName") or "")
                 package["PackageFamilyName"] = family
@@ -1960,7 +1976,7 @@ class ApplicationScanner:
         interpreter = self._find_pip_interpreter()
         if interpreter is None:
             self._log_warning("pip scan skipped: no Python interpreter found (frozen build)")
-            self._note_coverage("Python isn't on this PC")
+            self._note_coverage("Python isn't on this PC", skipped=True)
             return apps
 
         try:
@@ -2051,8 +2067,9 @@ class ApplicationScanner:
             return None
         return output
 
-    def _warn_unreadable(self, command: str):
+    def _warn_unreadable(self, command: str, empty: bool = False):
         self._log_warning(
+            f'"{command}" gave an empty answer. Run it in a terminal to see what\'s wrong, then scan again.' if empty else
             f'AppList couldn\'t read what "{command}" printed. '
             "Update App Installer from the Microsoft Store, then scan again."
         )
@@ -2074,10 +2091,12 @@ class ApplicationScanner:
 
     def _read_winget_table(self) -> List[Dict[str, str]]:
         """List packages from the plain table every winget version prints."""
-        output = self._run_winget("list") or ""
+        output = self._run_winget("list")
+        if output is None:
+            return []
         packages = self._parse_winget_table(output)
-        if output.strip() and not packages:
-            self._warn_unreadable("winget list")
+        if not packages:
+            self._warn_unreadable("winget list", empty=not output.strip())
         return packages
 
     def _join_winget_packages(

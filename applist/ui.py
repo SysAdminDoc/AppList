@@ -35,6 +35,7 @@ from .exports import (
     write_markdown_export,
     write_json_export,
     count_without_winget_package,
+    describe_gaps,
     write_winget_export,
     write_html_export,
     write_pip_requirements_export,
@@ -240,6 +241,16 @@ def export_filename(stem: str, extension: str, scan: Optional[ScanResult]) -> st
     """Suggest a dated file name that says so when the scan behind it is partial."""
     partial = "_PARTIAL" if scan is not None and not scan.complete else ""
     return f"{stem}{partial}_{datetime.now():%Y%m%d_%H%M%S}{extension}"
+
+
+def shown_diagnostics(scan: Optional[ScanResult]) -> List[ScanDiagnostic]:
+    return scan.diagnostics if scan is not None else []
+
+
+def gap_note(scan: Optional[ScanResult], export_format: str) -> str:
+    """Return a paragraph for an export's message when the scan couldn't read all it's made from."""
+    gaps = describe_gaps(shown_diagnostics(scan), export_format)
+    return f"\n\n{gaps}" if gaps else ""
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -1117,6 +1128,9 @@ class AppListWindow(ctk.CTk):
 
         if result.complete:
             keep_known_winget_ids(result, self.last_full_scan)
+        # First, since it marks sources that found far less than in the last scan.
+        self._save_scan_log(result)
+        if result.complete:
             self.last_full_scan, self.last_partial_scan = result, None
             self._show_scan(result)
             self._show_progress(100)
@@ -1140,7 +1154,6 @@ class AppListWindow(ctk.CTk):
                 f"Scan {'cancelled' if cancelled else 'failed'}. It found {found} applications before it stopped."
             )
             self._set_status_tone("warning" if cancelled else "error")
-        self._save_scan_log(result)
         if not result.complete and not self.scanner._cancelled:
             messagebox.showerror("Scan Error", f"{result.problem}\n\nThe last full scan is still here if you had one.")
 
@@ -1568,7 +1581,7 @@ class AppListWindow(ctk.CTk):
             self._update_status("No winget package IDs in the current filtered view.")
             messagebox.showwarning("No Winget IDs",
                 "None of the scanned applications could be matched to a winget package ID.\n\n"
-                "Ensure winget is installed and run a fresh scan.")
+                f"Ensure winget is installed and run a fresh scan.{gap_note(self.shown_scan, 'winget')}")
             return
         filepath = filedialog.asksaveasfilename(
             defaultextension=".json", filetypes=[("JSON Files", "*.json"), ("All Files", "*.*")],
@@ -1578,13 +1591,13 @@ class AppListWindow(ctk.CTk):
             return
         try:
             exported_count = write_winget_export(
-                self.filtered_apps, filepath,
+                self.filtered_apps, filepath, shown_diagnostics(self.shown_scan),
                 redacted=self.redact_exports_var.get(), exact_versions=self.exact_versions_var.get(),
             )
             self._update_status(f"Exported {exported_count} winget packages.")
             messagebox.showinfo("Export Complete",
                 f"Exported {exported_count} matched packages to:\n{filepath}\n\n"
-                f"Left out {left_out} rows that winget has no package for.\n\n"
+                f"Left out {left_out} rows that winget has no package for.{gap_note(self.shown_scan, 'winget')}\n\n"
                 f"To restore, run:\n  winget import -i \"{filepath}\" {WINGET_IMPORT_OPTIONS}")
         except (OSError, TypeError, ValueError) as e:
             self._update_status("Winget export failed.")
@@ -1598,7 +1611,7 @@ class AppListWindow(ctk.CTk):
             self._update_status("No Python (pip) packages in the current filtered view.")
             messagebox.showwarning("No pip Packages",
                 "None of the filtered applications are Python (pip) packages.\n\n"
-                "Include pip packages in your scan or clear filters.")
+                f"Include pip packages in your scan or clear filters.{gap_note(self.shown_scan, 'pip')}")
             return
         filepath = filedialog.asksaveasfilename(
             defaultextension=".txt", filetypes=[("Text Files", "*.txt"), ("All Files", "*.*")],
@@ -1607,10 +1620,12 @@ class AppListWindow(ctk.CTk):
         if not filepath:
             return
         try:
-            count = write_pip_requirements_export(self.filtered_apps, filepath, redacted=self.redact_exports_var.get())
+            count = write_pip_requirements_export(
+                self.filtered_apps, filepath, shown_diagnostics(self.shown_scan), redacted=self.redact_exports_var.get()
+            )
             self._update_status(f"Exported {count} pip packages to requirements.txt.")
             messagebox.showinfo("Export Complete",
-                f"Exported {count} pip packages to:\n{filepath}\n\n"
+                f"Exported {count} pip packages to:\n{filepath}{gap_note(self.shown_scan, 'pip')}\n\n"
                 f"To restore, run:\n  pip install -r \"{filepath}\"")
         except (OSError, ValueError) as e:
             self._update_status("pip export failed.")
@@ -1624,7 +1639,7 @@ class AppListWindow(ctk.CTk):
             self._update_status("No Chocolatey packages in the current filtered view.")
             messagebox.showwarning("No Chocolatey Packages",
                 "None of the filtered applications are Chocolatey packages.\n\n"
-                "Include Chocolatey packages in your scan or clear filters.")
+                f"Include Chocolatey packages in your scan or clear filters.{gap_note(self.shown_scan, 'choco')}")
             return
         filepath = filedialog.asksaveasfilename(
             defaultextension=".config",
@@ -1634,10 +1649,12 @@ class AppListWindow(ctk.CTk):
         if not filepath:
             return
         try:
-            count = write_choco_export(self.filtered_apps, filepath, redacted=self.redact_exports_var.get())
+            count = write_choco_export(
+                self.filtered_apps, filepath, shown_diagnostics(self.shown_scan), redacted=self.redact_exports_var.get()
+            )
             self._update_status(f"Exported {count} Chocolatey packages.")
             messagebox.showinfo("Export Complete",
-                f"Exported {count} Chocolatey packages to:\n{filepath}\n\n"
+                f"Exported {count} Chocolatey packages to:\n{filepath}{gap_note(self.shown_scan, 'choco')}\n\n"
                 f"To restore, run:\n  choco install packages.config")
         except (OSError, ValueError) as e:
             self._update_status("Chocolatey export failed.")
@@ -1656,12 +1673,12 @@ class AppListWindow(ctk.CTk):
             return
         try:
             count = write_powershell_export(
-                self.filtered_apps, filepath,
+                self.filtered_apps, filepath, shown_diagnostics(self.shown_scan),
                 redacted=self.redact_exports_var.get(), exact_versions=self.exact_versions_var.get(),
             )
             self._update_status(f"Exported {count} install commands to PS1.")
             messagebox.showinfo("Export Complete",
-                f"Exported {count} install commands to:\n{filepath}\n\n"
+                f"Exported {count} install commands to:\n{filepath}{gap_note(self.shown_scan, 'ps1')}\n\n"
                 "It's a dry run until you add -Run.")
         except (OSError, ValueError) as e:
             self._update_status("PowerShell export failed.")
@@ -1716,7 +1733,7 @@ class AppListWindow(ctk.CTk):
             messagebox.showinfo(
                 "Export Complete",
                 f"Successfully exported restore bundle to:\n{filepath}\n\n"
-                f"{describe_coverage(manifest['coverage'])}\n\n"
+                f"{describe_coverage(manifest['coverage'])}{gap_note(self.shown_scan, 'bundle')}\n\n"
                 "Read unmatched-skipped.md and restore-commands.ps1 before reinstalling. "
                 "The script is a dry run until you add -Run.",
             )

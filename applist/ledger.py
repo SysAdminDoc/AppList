@@ -9,6 +9,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
 from . import APP_NAME, APP_VERSION
+from .constants import READ_FULLY, SCAN_SOURCES
 
 LEDGER_SCANS = 50
 ERROR_LENGTH = 300
@@ -58,22 +59,48 @@ def clean_warnings(warnings: List[str]) -> List[str]:
     return [*kept, f"{left_out:,} more like these"] if left_out else kept
 
 
+def _read_last_good(record: Optional[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
+    """Return when each source last worked, leaving out what someone's edit made unreadable."""
+    entries = (record or {}).get("last_good")
+    return {
+        name: entry for name, entry in (entries.items() if isinstance(entries, dict) else ())
+        if isinstance(entry, dict) and isinstance(entry.get("row_count"), int) and "ended" in entry
+    }
+
+
+def _compare_with_last(diagnostic, last_good: Optional[Dict[str, Any]]):
+    """Mark a source that found less than half of what it did the last time it worked."""
+    diagnostic.last_good = last_good
+    # What later steps find depends on which sources a scan had.
+    if not last_good or diagnostic.key not in SCAN_SOURCES or diagnostic.status in {"skipped", "cancelled"}:
+        return
+    if diagnostic.status == "ok" and diagnostic.coverage_reason != READ_FULLY:
+        return  # It knows why, for example because Chocolatey is gone.
+    if diagnostic.row_count * 2 >= last_good["row_count"]:
+        return
+    diagnostic.dropped = True
+    diagnostic.warnings.append(f"It found {last_good['row_count']:,} rows the last time it worked, {last_good['ended']}")
+    if diagnostic.status == "ok":
+        diagnostic.status = "warning"
+        diagnostic.coverage_reason = "It found less than half of what it did last time"
+
+
 def build_record(result, previous: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """Describe a ScanResult for the ledger.
 
     previous is the record before it, which knows when each source last worked.
+    Sources that found far less than that get a warning in the result as well.
     """
-    last_good = dict((previous or {}).get("last_good") or {})
+    last_good = _read_last_good(previous)
     sources = []
     for diagnostic in result.diagnostics:
         if diagnostic.source == "Scan":  # Its message is the scan's own problem.
             continue
-        entry = diagnostic.to_dict()
-        entry["warnings"] = clean_warnings(diagnostic.warnings)
         name = diagnostic.key or diagnostic.source
-        entry["last_good"] = last_good.get(name)
-        sources.append(entry)
-        if diagnostic.status == "ok" or diagnostic.status == "warning" and diagnostic.row_count:
+        worked = diagnostic.status == "ok" or diagnostic.status == "warning" and diagnostic.row_count
+        _compare_with_last(diagnostic, last_good.get(name))
+        sources.append({**diagnostic.to_dict(), "warnings": clean_warnings(diagnostic.warnings)})
+        if worked:
             last_good[name] = {"ended": diagnostic.ended, "row_count": diagnostic.row_count}
     return {
         "started": result.started,
@@ -141,12 +168,6 @@ def exit_code_text(code: int) -> str:
     return str(code) if 0 <= code < 0x10000 else f"0x{code & 0xFFFFFFFF:08X}"
 
 
-def dropped(entry: Dict[str, Any]) -> bool:
-    """Tell whether a source ran and found less than half of what it did the last time it worked."""
-    before = entry["last_good"] or {"row_count": 0}
-    return entry["status"] not in {"skipped", "cancelled"} and entry["row_count"] * 2 < before["row_count"]
-
-
 def describe_record(record: Dict[str, Any]) -> str:
     """Return one recorded scan as text."""
     rights = "with" if record["administrator"] else "without"
@@ -173,7 +194,4 @@ def describe_record(record: Dict[str, Any]) -> str:
                 text += f" with exit code {exit_code_text(command['return_code'])}"
             lines.append(f"{text} in {command['duration_seconds']:.1f}s (limit {command['timeout_seconds']:g}s)")
         lines += [f"    {warning}" for warning in entry["warnings"]]
-        if dropped(entry):
-            before = entry["last_good"]
-            lines.append(f"    It found {before['row_count']:,} rows the last time it worked, {before['ended']}")
     return "\n".join(lines) + "\n"

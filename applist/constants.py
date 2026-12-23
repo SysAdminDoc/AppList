@@ -92,6 +92,7 @@ SCAN_SCOPES = {
     "hashing": _BOTH,
     "sizes": _BOTH,
 }
+READ_FULLY = "Read without problems"
 # What Windows only answers for an administrator.
 ADMIN_ONLY_SOURCES = {"features", "provisioned"}
 
@@ -215,6 +216,10 @@ def parse_include_sources(raw_sources: str) -> set:
     return selected or set(CANONICAL_SCAN_SOURCES)
 
 
+# Starts a script that prints the list after it as JSON, or "[]" for an empty one.
+# Without Stop, a command that fails inside the list ends in "[]" and exit code 0 too.
+LIST_OR_FAIL = "$ErrorActionPreference = 'Stop'; ConvertTo-Json -Depth 2 -InputObject "
+
 # Windows' own package API says what a package is called on screen, which
 # Get-AppxPackage doesn't. Each value is read by itself, because Windows can
 # fail to answer for one damaged package and that would end the whole list.
@@ -241,7 +246,7 @@ try {
     })
     if (-not $packages) { throw 'no packages' }
 } catch {
-    $packages = @(Get-AppxPackage | Select-Object Name, PackageFullName, PackageFamilyName, Version, Publisher,
+    $packages = @(Get-AppxPackage -ErrorAction Stop | Select-Object Name, PackageFullName, PackageFamilyName, Version, Publisher,
         IsFramework, IsResourcePackage, InstallLocation,
         @{ n = 'Architecture'; e = { [string]$_.Architecture } }, @{ n = 'SignatureKind'; e = { [string]$_.SignatureKind } })
 }

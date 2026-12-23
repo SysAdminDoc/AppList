@@ -5,7 +5,7 @@ import os
 import re
 from dataclasses import dataclass, field, asdict
 from datetime import datetime
-from typing import Any, Dict, List, Mapping
+from typing import Any, Dict, List, Mapping, Optional
 
 
 def _identity_normalize(value: Any) -> str:
@@ -119,6 +119,18 @@ class ScanDiagnostic:
     ended: str = ""
     coverage_reason: str = ""  # why its rows are, or aren't, everything in its scope
     commands: List[Dict[str, object]] = field(default_factory=list)  # programs it ran, without their arguments
+    last_good: Optional[Dict[str, object]] = None  # from the scan ledger: when it last worked, with how many rows
+    dropped: bool = False  # it found less than half of that
+
+    @property
+    def incomplete(self) -> bool:
+        """True when apps this source knows may be missing from the scan."""
+        return (
+            self.dropped
+            or self.status in {"failed", "cancelled"}
+            or self.status == "warning" and not self.row_count
+            or any(command["outcome"] == "timed out" for command in self.commands)
+        )
 
     def to_dict(self) -> Dict[str, object]:
         return asdict(self)

@@ -436,7 +436,7 @@ class PanelTests(AppDataTest):
         window._show_diagnostics()
 
         text = window.report_text.insert.call_args.args[1]
-        self.assertIn("✓ Services: ok (2 rows)", text)
+        self.assertIn("⚠ Services: warning (2 rows)", text)
         self.assertIn("It found 40 rows the last time it worked", text)
         self.assertIn("Scans in it: 2", text)
 
