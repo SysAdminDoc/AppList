@@ -1,4 +1,7 @@
 import json
+import os
+import subprocess
+import sys
 import tempfile
 import unittest
 from contextlib import redirect_stdout
@@ -100,6 +103,20 @@ class CliTests(unittest.TestCase):
                     self.assertIn("Exported 1 applications", output.getvalue())
                     self.assertIn("Left out 2 of 3 rows", output.getvalue())
                     self.assertEqual(package.get("Version"), expected)
+
+    def test_names_the_console_cannot_show_do_not_stop_a_report(self):
+        root = Path(__file__).resolve().parent.parent
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, apps in (("old.json", []), ("new.json", [{"name": chr(0x5FAE) + chr(0x4FE1), "version": "1"}])):
+                (Path(tmp) / name).write_text(json.dumps({"applications": apps}), encoding="utf-8")
+            result = subprocess.run(
+                [sys.executable, str(root / "AppList.py"), "--diff", "old.json", "new.json"],
+                cwd=tmp, env={**os.environ, "PYTHONIOENCODING": "cp1252"}, capture_output=True, text=True,
+                encoding="cp1252", stdin=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW,
+            )
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(ascii(chr(0x5FAE) + chr(0x4FE1)).strip("'"), result.stdout)
 
 
 if __name__ == "__main__":

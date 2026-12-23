@@ -27,6 +27,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     """Run CLI mode when arguments are present, otherwise open the GUI."""
     argv = sys.argv[1:] if argv is None else argv
     if argv:
+        # App names hold characters some consoles can't show. The windowed exe has no console at all.
+        if sys.stdout:
+            sys.stdout.reconfigure(errors="backslashreplace")
         return run_cli(argv)
 
     try:

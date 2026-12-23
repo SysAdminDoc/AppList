@@ -27,6 +27,7 @@ All notable changes to AppList will be documented in this file.
 - Replacing a bundle folder keeps the old one until the new one is complete. A full disk could have cost you both.
 - The Winget export says how many rows it left out, in the window and on the command line.
 - `unmatched-skipped.md` lists every program you'll have to reinstall by hand. It used to skip one that shared its name with a program winget knew.
+- `--diff` and the other commands finish when an app name holds characters the console can't show. Sending the report to a file used to stop with an encoding error.
 - Running from source installs only the four packages AppList uses, on Python 3.11 or newer. The old list also brought in build tools, some of them with known security holes.
 
 ## [v1.9.1] - 2026-08-11
