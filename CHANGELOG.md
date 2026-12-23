@@ -59,10 +59,13 @@ All notable changes to AppList will be documented in this file.
 - `winget import` accepts the files AppList writes. Every earlier file was refused with "JSON file is not valid" because its date had no time zone. If you still have an old restore bundle, `--validate-bundle` says which line to change so you can use it.
 - Winget exports no longer include IDs that only exist on the old PC, or service names. One of those was enough to stop the whole import. Microsoft Store apps are now listed under the Store source.
 - `restore-commands.ps1` carries on when winget can't find a package.
-- A restore bundle doesn't install an app twice when both Chocolatey and winget know it.
-- Replacing a bundle folder keeps the old one until the new one is complete. A full disk could have cost you both.
+- A program that Chocolatey installed goes back through Chocolatey only. AppList reads Chocolatey's own records to tell, so restore bundles and install scripts no longer install it a second time with winget.
+- Replacing a bundle folder keeps the old one until the new one is complete. A full disk could have cost you both. If another program gets in the way of the swap, the message says where your old bundle is.
 - The Winget export says how many rows it left out, in the window and on the command line.
 - `--validate-bundle` counts every entry in an old bundle that winget can't use, and says to extract a zip before you repair it.
+- `--validate-bundle` reports a damaged zip instead of crashing on it, and refuses one that hides a second file name behind the one you see.
+- Redacting no longer changes words that only look like your user name. On an account called "User", the removal script lost its check for programs that belong to one account. A package whose real name contains your user name is listed for you to reinstall by hand.
+- The scripts AppList writes run each step from the Windows system folder, so a file called `pip.py` sitting next to a script can't run in place of pip.
 - `unmatched-skipped.md` lists every program you'll have to reinstall by hand. It used to skip one that shared its name with a program winget knew.
 - `--diff` and the other commands finish when an app name holds characters the console can't show. Sending the report to a file used to stop with an encoding error.
 - Running from source installs only the four packages AppList uses, on Python 3.11 or newer. The old list also brought in build tools, some of them with known security holes.

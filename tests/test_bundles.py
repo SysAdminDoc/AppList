@@ -2,18 +2,22 @@ import contextlib
 import hashlib
 import io
 import json
+import os
 import shutil
 import stat
+import struct
 import tempfile
 import unittest
+import xml.etree.ElementTree as ET
 import zipfile
+import zlib
 from pathlib import Path
 from unittest import mock
 
 from applist import bundles, exports
 from applist.cli import run_cli
 from applist.bundles import validate_restore_bundle, write_manifest
-from applist.exports import write_restore_bundle_export
+from applist.exports import write_powershell_export, write_restore_bundle_export
 from applist.models import Application
 
 APPS = [
@@ -79,6 +83,75 @@ class ManifestTests(BundleCase):
         # git came from Chocolatey, so winget must not install a second copy.
         self.assertNotIn("Git.Git", (self.folder / "winget-packages.json").read_text(encoding="utf-8"))
         self.assertIn('id="git"', (self.folder / "packages.config").read_text(encoding="utf-8"))
+
+    def test_a_program_chocolatey_installed_is_left_to_chocolatey(self):
+        def program(name, **fields):
+            return Application(name=name, version="9.9", source="HKLM64", **fields)
+
+        both = [
+            program("Contoso Tool", winget_id="Contoso.Tool", chocolatey_id="contosotool"),
+            Application(name="contosotool", version="1.0", source="Chocolatey", app_type="Chocolatey"),
+            program("Contoso Other", winget_id="Contoso.Other"),
+        ]
+        # With a filter on, the package's own row may not be in the bundle.
+        for apps, choco in ((both, {"contosotool": "1.0"}), ((both[0], both[2]), {"contosotool": None})):
+            with self.subTest(rows=len(apps)):
+                manifest = write_restore_bundle_export(list(apps), str(self.folder), overwrite=True)
+
+                winget_file = json.loads((self.folder / "winget-packages.json").read_text(encoding="utf-8"))
+                self.assertEqual(
+                    [package["PackageIdentifier"] for package in winget_file["Sources"][0]["Packages"]],
+                    ["Contoso.Other"],
+                )
+                found = ET.parse(self.folder / "packages.config").getroot().iter("package")
+                self.assertEqual({package.get("id"): package.get("version") for package in found}, choco)
+                self.assertEqual(manifest["coverage"], {"chocolatey": len(apps) - 1, "winget": 1})
+                self.assertEqual(self.errors(), "")
+
+                script = self.tmp / "install.ps1"
+                write_powershell_export(list(apps), str(script))
+                text = script.read_text(encoding="utf-8-sig")
+                self.assertEqual(text.count("choco install 'contosotool'"), 1)
+                self.assertNotIn("Contoso.Tool'", text)
+
+    def test_a_name_that_redaction_breaks_is_listed_for_a_person(self):
+        names = {"USERNAME": "rich", "USERPROFILE": "C:\\Users\\rich", "COMPUTERNAME": "PC-1"}
+        apps = [
+            Application(name="rich", version="14.0", app_type="Python Package"),
+            Application(name="requests", version="2.32.3", app_type="Python Package"),
+            Application(name="richtool", version="1.0", app_type="Chocolatey"),
+            Application(name="Editor", winget_id="Rich.Editor", chocolatey_id="richtool"),
+        ]
+        with mock.patch.dict("os.environ", names):
+            manifest = write_restore_bundle_export(apps, str(self.folder), overwrite=True, redacted=True)
+
+        self.assertEqual(manifest["coverage"], {"by_hand": 3, "pip": 1})
+        lines = (self.folder / "requirements.txt").read_text(encoding="utf-8").splitlines()
+        self.assertEqual([line for line in lines if not line.startswith("#")], ["requests==2.32.3"])
+        self.assertFalse((self.folder / "packages.config").exists())
+        self.assertEqual(self.errors(), "")
+
+    def test_the_old_bundle_survives_when_the_folder_comes_back_mid_swap(self):
+        (self.folder / "mine.txt").write_text("old", encoding="utf-8")
+        real_replace = os.replace
+
+        def replace(source, target):
+            real_replace(source, target)
+            if Path(source) == self.folder:  # as a sync client can do
+                self.folder.mkdir()
+                (self.folder / "sync.tmp").write_text("x", encoding="utf-8")
+
+        with mock.patch.object(exports.os, "replace", replace), self.assertRaises(OSError) as caught:
+            write_restore_bundle_export(APPS, str(self.folder), overwrite=True)
+
+        kept = Path(str(caught.exception).split("is safe in ")[1].rstrip("."))
+        self.assertEqual((kept / "mine.txt").read_text(encoding="utf-8"), "old")
+        self.assertEqual(sorted(path.name for path in self.tmp.iterdir()), sorted(["bundle", kept.parent.name]))
+
+    def test_replacing_a_folder_leaves_nothing_else_behind(self):
+        write_restore_bundle_export(APPS, str(self.folder), overwrite=True)
+
+        self.assertEqual([path.name for path in self.tmp.iterdir()], ["bundle"])
 
     def test_untouched_bundles_are_valid(self):
         write_restore_bundle_export(APPS, str(self.tmp / "plain.zip"))
@@ -212,6 +285,43 @@ class TamperTests(BundleCase):
         data[first_data + 20] ^= 0xFF
         path.write_bytes(data)
         self.assertIn("can't be read from the zip", self.errors(path))
+
+    def test_a_second_name_in_a_zip_is_rejected(self):
+        """Some programs extract under the name in this field instead of the one everyone sees."""
+        name = "../../Startup/evil.bat".encode()
+
+        def add(archive):
+            info = zipfile.ZipInfo("notes.txt")
+            body = struct.pack("<BL", 1, zlib.crc32(b"notes.txt")) + name
+            info.extra = struct.pack("<HHH", 0x000A, 2, 0) + struct.pack("<HH", 0x7075, len(body)) + body
+            archive.writestr(info, "x")
+
+        self.assertIn("Unsafe file name in the zip: 'notes.txt'", self.errors(self.zipped(add)))
+
+    def test_every_kind_of_zip_damage_is_reported(self):
+        whole = self.zipped().read_bytes()
+        directory = whole.index(b"PK\x01\x02")
+        damage = {
+            "a zip version nothing reads": (6, b"\x63"),
+            "a name that isn't UTF-8": (8, b"\x00\x08" + whole[directory + 10:directory + 46] + b"\xff"),
+        }
+        for label, (offset, content) in damage.items():
+            with self.subTest(label):
+                broken = bytearray(whole)
+                broken[directory + offset:directory + offset + len(content)] = content
+                path = self.tmp / "broken.zip"
+                path.write_bytes(broken)
+                self.assertIn("Not a valid zip file", self.errors(path))
+
+        path = self.tmp / "lzma.zip"
+        with zipfile.ZipFile(path, "w", zipfile.ZIP_LZMA) as archive:
+            for file in self.folder.iterdir():
+                archive.write(file, file.name)
+            start = archive.getinfo("applist.json").header_offset + 30 + len("applist.json")
+        broken = bytearray(path.read_bytes())
+        broken[start + 12:start + 60] = bytes(byte ^ 0xFF for byte in broken[start + 12:start + 60])
+        path.write_bytes(broken)
+        self.assertIn("applist.json can't be read from the zip", self.errors(path))
 
     def test_a_linked_folder_is_not_followed(self):
         import _winapi

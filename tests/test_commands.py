@@ -4,8 +4,9 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
-from applist.commands import launchable_uninstall, ps_quote, removal_action
+from applist.commands import ScriptAction, build_script, launchable_uninstall, ps_quote, removal_action
 from applist.exports import (
     write_powershell_export,
     write_removal_script_export,
@@ -201,6 +202,32 @@ class GeneratedScriptTests(unittest.TestCase):
             ["py", "-m", "pip", "install", "-r", str(bundle / "requirements.txt")],
             ["choco", "install", str(bundle / "packages.config"), "-y"],
         ])
+
+    def test_steps_run_away_from_the_folder_the_script_was_started_in(self):
+        """py -m pip runs a pip.py from the current folder before the real pip."""
+        where = "$script:where = (Get-Location).Path"
+        script = build_script([], [("", [("a", ScriptAction(where)), ("b", ScriptAction("throw 'no'"))])])
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp).resolve()
+            (tmp / "steps.ps1").write_text(
+                script.replace("if ($script:failed) { exit 1 }", "$script:where; (Get-Location).Path"),
+                encoding="utf-8-sig",
+            )
+            result = run_scripts(tmp, [{"name": "run", "script": "./steps.ps1", "switches": ["Run"]}])
+
+        lines = result["run"]["output"].splitlines()
+        self.assertEqual(lines[-2].lower(), str(Path(os.environ["SystemRoot"], "System32")).lower())
+        self.assertEqual(Path(lines[-1]), tmp)
+
+    def test_redacting_keeps_the_guard_for_other_accounts(self):
+        app = Application(
+            name="Contoso Notes", source="HKCU", architecture="User", winget_id="Contoso.Notes",
+            uninstall_registry_key="HKEY_CURRENT_USER\\Notes", uninstall_command="notes.exe /u",
+        )
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict("os.environ", {"USERNAME": "User"}):
+            script = Path(tmp) / "remove.ps1"
+            write_removal_script_export([app], str(script), redacted=True)
+            self.assertIn("-PerUser -Action { winget uninstall", script.read_text(encoding="utf-8-sig"))
 
     def test_a_name_that_turns_off_parsing_stays_an_ordinary_name(self):
         # PowerShell reads --% as "stop parsing here", even inside quotes.

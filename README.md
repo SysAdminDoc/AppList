@@ -191,7 +191,7 @@ Files made by v1.9.1 and earlier are refused with "JSON file is not valid". Run 
 ### Restore Bundle
 ZIP or folder output containing AppList JSON, Winget import JSON, pip requirements, Chocolatey config, Markdown and HTML reports, `restore-commands.ps1`, `manifest.json`, and `unmatched-skipped.md`.
 
-Each app gets one way back, so a Chocolatey package that winget also knows isn't installed twice. AppList tells you how many apps the bundle can restore and which tools do it.
+Each app gets one way back. When Chocolatey's own records show that it installed a program, the bundle leaves that program to Chocolatey, even if winget knows it too. AppList tells you how many apps the bundle can restore and which tools do it.
 
 Check a bundle before you use it on another PC:
 

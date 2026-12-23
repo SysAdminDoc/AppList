@@ -8,9 +8,11 @@ rewrite the manifest.
 
 import hashlib
 import json
+import lzma
 import os
 import re
 import stat
+import struct
 import xml.etree.ElementTree as ET
 import zipfile
 import zlib
@@ -18,7 +20,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Tuple
 
-from .commands import restore_method, winget_id_source
+from .commands import chocolatey_package, restore_method, winget_id_source
 from .models import Application
 
 BUNDLE_SCHEMA = "AppListRestoreBundle/2.0"
@@ -31,7 +33,11 @@ WINGET_IMPORT_OPTIONS = "--ignore-unavailable --accept-package-agreements --acce
 _WINGET_DATE = re.compile(
     r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})", re.IGNORECASE
 )
-_RESERVED_NAME = re.compile(r"(?:con|prn|aux|nul|conin\$|conout\$|(?:com|lpt)[0-9])", re.IGNORECASE)
+_RESERVED_NAME = re.compile(r"(?:con|prn|aux|nul|conin\$|conout\$|(?:com|lpt)[0-9\xb9\xb2\xb3])", re.IGNORECASE)
+# What zipfile raises on a damaged file. RuntimeError is how it asks for a password.
+_ZIP_ERRORS = (
+    zipfile.BadZipFile, zlib.error, lzma.LZMAError, struct.error, EOFError, OSError, RuntimeError, ValueError,
+)
 _LINK_TAGS = {stat.IO_REPARSE_TAG_SYMLINK, stat.IO_REPARSE_TAG_MOUNT_POINT}
 _METHOD_LABELS = {
     "winget": "with winget",
@@ -92,6 +98,16 @@ def _unsafe_path(name: str) -> bool:
     )
 
 
+def _has_second_name(extra: bytes) -> bool:
+    """Return True for a zip entry with a Unicode Path field, which some programs use as the real name."""
+    while len(extra) >= 4:
+        kind, size = struct.unpack_from("<HH", extra)
+        if kind == 0x7075:
+            return True
+        extra = extra[4 + size:]
+    return False
+
+
 def _read_zip(target: Path) -> Tuple[Dict[str, bytes], List[str]]:
     files: Dict[str, bytes] = {}
     errors: List[str] = []
@@ -103,7 +119,7 @@ def _read_zip(target: Path) -> Tuple[Dict[str, bytes], List[str]]:
             name = info.orig_filename
             is_folder = name.endswith("/")
             bare_name = name[:-1] if is_folder else name
-            if _unsafe_path(bare_name):
+            if _unsafe_path(bare_name) or _has_second_name(info.extra):
                 errors.append(f"Unsafe file name in the zip: {name!r}")
                 continue
             if bare_name.casefold() in seen:
@@ -121,8 +137,7 @@ def _read_zip(target: Path) -> Tuple[Dict[str, bytes], List[str]]:
                 continue
             try:
                 files[name] = archive.read(info)
-            except (zipfile.BadZipFile, zlib.error, EOFError, NotImplementedError, OSError, RuntimeError) as e:
-                # RuntimeError is how zipfile asks for a password.
+            except _ZIP_ERRORS as e:
                 errors.append(f"{name} can't be read from the zip: {e}")
     return files, errors
 
@@ -267,7 +282,7 @@ def _check_against_inventory(
     errors: List[str] = []
     for name, methods in files.items():
         expected = {
-            (app.name if methods.isdisjoint({"winget"}) else app.winget_id).casefold()
+            (app.winget_id if "winget" in methods else chocolatey_package(app) or app.name).casefold()
             for app in apps if restore_method(app) in methods
         }
         try:
@@ -310,11 +325,11 @@ def validate_restore_bundle(bundle_path: str) -> Dict[str, Any]:
                 errors.append(f"Bundle directory not found: {target}")
                 return report()
             files, unreadable = _read_folder(target)
-    except zipfile.BadZipFile:
-        errors.append(f"Not a valid zip file: {target}")
-        return report()
     except OSError as e:
         errors.append(f"Can't read the bundle: {e}")
+        return report()
+    except _ZIP_ERRORS:
+        errors.append(f"Not a valid zip file: {target}")
         return report()
 
     texts: Dict[str, str] = {}
@@ -340,10 +355,8 @@ def validate_restore_bundle(bundle_path: str) -> Dict[str, Any]:
         try:
             rows = json.loads(texts["applist.json"]).get("applications")
             if isinstance(rows, list):
-                apps = [
-                    Application(**{key: str(row.get(key) or "") for key in ("name", "app_type", "winget_id")})
-                    for row in rows
-                ]
+                needed = ("name", "app_type", "winget_id", "chocolatey_id")
+                apps = [Application(**{key: str(row.get(key) or "") for key in needed}) for row in rows]
                 coverage = count_restore_methods(apps)
             else:
                 errors.append("applist.json missing 'applications' array")

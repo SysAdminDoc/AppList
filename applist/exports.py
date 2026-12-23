@@ -7,6 +7,7 @@ import os
 import re
 import shutil
 import tempfile
+import uuid
 import zipfile
 from collections import Counter
 from datetime import datetime
@@ -24,6 +25,7 @@ from .bundles import (
 from .commands import (
     ScriptAction,
     build_script,
+    chocolatey_package,
     install_action,
     removal_action,
     removal_blocked,
@@ -77,32 +79,21 @@ def redact_diagnostics(
     return redacted
 
 
+# Fields that hold what other people typed. AppList fills in the rest itself,
+# from fixed words such as "User" that can match an account name.
+_FREE_TEXT_FIELDS = (
+    "name", "publisher", "version", "winget_id", "chocolatey_id", "upgrade_available",
+    "install_location", "executable_path",
+)
+
+
 def redact_applications(apps: List[Application]) -> List[Application]:
     """Return copies of applications with privacy-sensitive fields redacted."""
     redacted = []
     for app in apps:
         r = copy.copy(app)
-        for field_name in (
-            "name",
-            "publisher",
-            "version",
-            "install_date",
-            "last_used_date",
-            "estimated_size",
-            "source",
-            "architecture",
-            "app_type",
-            "winget_id",
-            "upgrade_available",
-            "pin_status",
-            "consistency_status",
-            "measured_size",
-            "bloatware",
-            "startup_impact",
-        ):
+        for field_name in _FREE_TEXT_FIELDS:
             setattr(r, field_name, _redact_text(getattr(r, field_name, "")))
-        r.install_location = _redact_text(r.install_location)
-        r.executable_path = _redact_text(r.executable_path)
         r.uninstall_registry_key = ""
         r.uninstall_command = ""
         r.sha256_hash = ""
@@ -436,7 +427,7 @@ def write_winget_export(
 def write_pip_requirements_export(apps: List[Application], filepath: str, *, redacted: bool = False) -> int:
     """Write pip packages as a requirements.txt (package==version per line)."""
     apps = _prepare_export_apps(apps, redacted)
-    pip_apps = [a for a in apps if a.app_type == "Python Package"]
+    pip_apps = [app for app in apps if restore_method(app) == "pip"]
     if not pip_apps:
         raise ValueError("No Python (pip) packages are available to export.")
 
@@ -455,23 +446,26 @@ def write_choco_export(apps: List[Application], filepath: str, *, redacted: bool
     """Write Chocolatey packages as a packages.config XML file."""
     import xml.etree.ElementTree as ET
 
-    apps = _prepare_export_apps(apps, redacted)
-    choco_apps = [a for a in apps if a.app_type == "Chocolatey"]
-    if not choco_apps:
+    packages: Dict[str, Dict[str, str]] = {}
+    for app in _prepare_export_apps(apps, redacted):
+        package = chocolatey_package(app)
+        if package and app.app_type == "Chocolatey":
+            packages[package.casefold()] = {"id": package, **({"version": app.version} if app.version else {})}
+        elif package:
+            # The program's own version isn't always the package's.
+            packages.setdefault(package.casefold(), {"id": package})
+    if not packages:
         raise ValueError("No Chocolatey packages are available to export.")
 
     root = ET.Element("packages")
-    for app in sorted(choco_apps, key=lambda a: a.name.lower()):
-        attrs = {"id": app.name}
-        if app.version:
-            attrs["version"] = app.version
+    for _, attrs in sorted(packages.items()):
         ET.SubElement(root, "package", **attrs)
 
     tree = ET.ElementTree(root)
     ET.indent(tree, space="  ")
     with open(filepath, "wb") as f:
         tree.write(f, encoding="utf-8", xml_declaration=True)
-    return len(choco_apps)
+    return len(packages)
 
 
 def _script_header(title: str, *notes: str) -> List[str]:
@@ -497,7 +491,14 @@ def write_powershell_export(
 ) -> int:
     """Write a PowerShell script that installs each app with its package manager."""
     apps = _prepare_export_apps(apps, redacted)
-    steps = [(app.name, install_action(app, exact_versions)) for app in sorted(apps, key=lambda a: a.name.lower())]
+    packages = {chocolatey_package(app).casefold() for app in apps if app.app_type == "Chocolatey"} - {""}
+    steps = []
+    for app in sorted(apps, key=lambda a: a.name.lower()):
+        if app.chocolatey_id.casefold() in packages:
+            action = ScriptAction(note=f"{app.name} comes with the Chocolatey package {app.chocolatey_id}")
+        else:
+            action = install_action(app, exact_versions)
+        steps.append((app.name, action))
     count = sum(1 for _, action in steps if action.script)
     if count == 0 and not any(winget_source(app) for app in apps):
         raise ValueError("No applications have package-manager install commands.")
@@ -689,8 +690,10 @@ def _replace_with_zip(root: Path, target: Path):
 
 def _replace_with_folder(root: Path, target: Path):
     """Put the finished bundle in place, keeping the old folder until the new one is complete."""
-    with tempfile.TemporaryDirectory(prefix=".applist-", dir=target.parent) as workspace:
-        new, old = Path(workspace) / "new", Path(workspace) / "old"
+    # A folder from tempfile would keep other people out of the bundle.
+    workspace = target.parent / f".applist-{uuid.uuid4().hex}"
+    new, old = workspace / "new", workspace / "old"
+    try:
         shutil.copytree(root, new)
         if target.exists():
             os.replace(target, old)
@@ -700,32 +703,19 @@ def _replace_with_folder(root: Path, target: Path):
             if old.exists():
                 os.replace(old, target)
             raise
+    except OSError as e:
+        if old.exists():
+            raise OSError(f"Another program is using {target}. Your old bundle is safe in {old}.") from e
+        shutil.rmtree(workspace, ignore_errors=True)
+        raise
+    shutil.rmtree(workspace, ignore_errors=True)
 
 
 def _redact_export_record(record: Dict[str, Any]) -> Dict[str, Any]:
     sanitized = dict(record)
-    for field_name in (
-        "name",
-        "publisher",
-        "version",
-        "install_date",
-        "last_used_date",
-        "estimated_size",
-        "source",
-        "architecture",
-        "app_type",
-        "winget_id",
-        "upgrade_available",
-        "pin_status",
-        "consistency_status",
-        "measured_size",
-        "bloatware",
-        "startup_impact",
-    ):
+    for field_name in _FREE_TEXT_FIELDS:
         if field_name in sanitized:
             sanitized[field_name] = _redact_text(sanitized[field_name])
-    for field_name in ("install_location", "executable_path"):
-        sanitized[field_name] = _redact_text(sanitized.get(field_name, ""))
     for field_name in (
         "uninstall_registry_key",
         "uninstall_command",

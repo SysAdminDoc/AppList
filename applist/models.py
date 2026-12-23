@@ -139,6 +139,7 @@ class Application:
     app_type: str = "Desktop"
     winget_id: str = ""
     winget_match: str = ""  # "name" when only the display name ties winget_id to this row
+    chocolatey_id: str = ""  # the Chocolatey package that installed this program
     upgrade_available: str = ""  # "Update Available" if newer version exists in winget, else ""
     ghost: bool = False  # True if install_location doesn't exist on disk
     pin_status: str = ""  # "Pinned", "Gating X.Y.*", "Blocking" — from winget pin list

@@ -172,6 +172,7 @@ class ApplicationScanner:
         self._cancelled = False
         self._active_diagnostic: Optional[ScanDiagnostic] = None
         self._known_winget_version: Optional[Tuple[int, ...]] = None
+        self._chocolatey_keys: Dict[str, str] = {}  # uninstall key -> the package that made it
         self._scan_stage_total = len(self.SCAN_STAGES)
         self._scan_stage_index = 0
 
@@ -1654,6 +1655,35 @@ class ApplicationScanner:
 
         return apps
 
+    def _read_chocolatey_keys(self, package: str) -> List[str]:
+        """Return the uninstall keys a package's installer made, which Chocolatey writes down."""
+        import xml.etree.ElementTree as ET
+
+        root = os.path.join(os.environ.get("ProgramData", r"C:\ProgramData"), "chocolatey", ".chocolatey")
+        folder = re.compile(re.escape(package) + r"\.\d+(\.\d+)*([-+].*)?", re.IGNORECASE)
+        try:
+            snapshots = [os.path.join(root, name, ".registry") for name in os.listdir(root) if folder.fullmatch(name)]
+        except OSError:
+            return []
+        keys = []
+        for snapshot in filter(os.path.isfile, snapshots):
+            try:
+                recorded = ET.parse(snapshot).getroot().iter("key")
+            except (OSError, ET.ParseError) as e:
+                self._log_warning(f"Could not read what the Chocolatey package {package} installed: {e}")
+                continue
+            for key in recorded:
+                path = key.findtext("KeyPath") or ""
+                source = "HKCU" if path.upper().startswith("HKEY_CURRENT_USER\\") else (
+                    "HKLM32" if key.findtext("RegistryView") == "Registry32" else "HKLM64"
+                )
+                # .NET leaves WOW6432Node out of the path, so only the view tells.
+                keys += [
+                    self._registry_key_name(hive, base, path.rpartition("\\")[2])
+                    for hive, base, name in REGISTRY_PATHS if name == source
+                ]
+        return keys
+
     def scan_chocolatey(self) -> List[Application]:
         """Scan Chocolatey installed packages from %PROGRAMDATA%\\chocolatey\\lib\\."""
         apps: List[Application] = []
@@ -1711,6 +1741,8 @@ class ApplicationScanner:
                     self._log_warning(f"Could not read Chocolatey metadata for {pkg_dir}: {e}")
 
             self.seen_apps.add(norm)
+            for key in self._read_chocolatey_keys(name):
+                self._chocolatey_keys[key.casefold()] = name
             apps.append(Application(
                 name=name,
                 version=version,
@@ -2113,6 +2145,7 @@ class ApplicationScanner:
         """Perform comprehensive scan of all sources."""
         self.applications = []
         self.scan_diagnostics = []
+        self._chocolatey_keys = {}
         self._active_diagnostic = None
         self._scan_stage_total = len(self.SCAN_STAGES)
         self._scan_stage_index = 0
@@ -2236,6 +2269,8 @@ class ApplicationScanner:
             source_enabled("winget") and not skip_network,
             SCAN_SOURCES["winget"], "Cross-referencing with winget...", scan_winget_cross_reference,
         )
+        for app in self.applications:
+            app.chocolatey_id = self._chocolatey_keys.get(app.uninstall_registry_key.casefold(), "")
         run_stage(not skip_last_used, "Last-used activity", "Reading last-used activity...", scan_last_used)
         run_stage(not skip_hashing, "Executable hashing", "Hashing executable files...", scan_virustotal_hashes)
         run_stage(True, "Directory size measurement", "Measuring installed directory sizes...", measure_sizes)

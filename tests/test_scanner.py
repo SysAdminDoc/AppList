@@ -241,6 +241,58 @@ class ScannerTests(unittest.TestCase):
 
         self.assertEqual(apps, [])
 
+    def test_programs_that_chocolatey_installed_say_so(self):
+        """The snapshot has the shape RegistryService.SaveRegistrySnapshot gives it."""
+        uninstall = r"Software\Microsoft\Windows\CurrentVersion\Uninstall"
+
+        def snapshot(*keys):
+            rows = "".join(
+                f'<key installerType="Msi" displayName="x" displayVersion="1"><RegistryView>{view}</RegistryView>'
+                f"<KeyPath>{hive}\\{uninstall}\\{name}</KeyPath><UninstallString><![CDATA[a & b]]></UninstallString></key>"
+                for hive, view, name in keys
+            )
+            return f'<?xml version="1.0" encoding="utf-8"?><registrySnapshot><user>S-1</user><keys>{rows}</keys></registrySnapshot>'
+
+        machine, user = "HKEY_LOCAL_MACHINE", "HKEY_CURRENT_USER"
+        files = {
+            "contosotool.1.2.0": snapshot((machine, "Registry64", "Tool"), (user, "Registry32", "Mine")),
+            "contosotool.extras.1.0": snapshot((machine, "Registry32", "Extras")),
+            "contosotool.old.1.0": snapshot((machine, "Registry64", "Old")),  # that package is gone
+            "broken.1.0.0": "<registrySnapshot><keys>",
+        }
+
+        def program(name, hive, base, key):
+            return Application(name=name, uninstall_registry_key=f"{hive}\\{base}\\{key}", uninstall_command="x")
+
+        native = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"
+        wow = r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall"
+        rows = [
+            program("Tool", machine, native, "TOOL"), program("Tool x86", machine, wow, "Tool"),
+            program("Mine", user, native, "Mine"), program("Extras", machine, wow, "Extras"),
+            program("Extras x64", machine, native, "Extras"), program("Old", machine, native, "Old"),
+            Application(name="No key"),
+        ]
+        scanner = ApplicationScanner()
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / "chocolatey"
+            for package in ("contosotool", "contosotool.extras", "broken", "plain"):
+                (home / "lib" / package).mkdir(parents=True)
+            for name, text in files.items():
+                (home / ".chocolatey" / name).mkdir(parents=True)
+                (home / ".chocolatey" / name / ".registry").write_text(text, encoding="utf-8")
+            with mock.patch.dict("os.environ", {"ProgramData": tmp}), \
+                    mock.patch.object(scanner, "scan_registry", return_value=rows), \
+                    mock.patch("sys.stderr", io.StringIO()):
+                scanner.scan_all({"registry", "chocolatey"}, skip_hashing=True, skip_last_used=True)
+
+        self.assertEqual({app.name: app.chocolatey_id for app in scanner.applications if app.app_type == "Desktop"}, {
+            "Tool": "contosotool", "Tool x86": "", "Mine": "contosotool", "Extras": "contosotool.extras",
+            "Extras x64": "", "Old": "", "No key": "",
+        })
+        diagnostic = next(d for d in scanner.scan_diagnostics if d.source == "Chocolatey")
+        self.assertEqual(len(diagnostic.warnings), 1)
+        self.assertIn("broken", diagnostic.warnings[0])
+
     def scan_folders(self, root, programs, sources=("program_files", "portable"), rows=()):
         """Scan root/Program Files and root/home/Tools against these registered programs."""
         fake_winreg = FakeWinreg({r"SOFTWARE\TestApps": programs})

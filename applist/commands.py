@@ -178,10 +178,16 @@ def restore_method(app: Application) -> str:
     A row gets one method, so an app never comes back twice.
     """
     if app.app_type == "Python Package":
-        return "pip"
-    if app.app_type == "Chocolatey":
+        return "pip" if _PIP_NAME.fullmatch(app.name) else ""
+    if chocolatey_package(app):
         return "chocolatey"
     return winget_source(app)
+
+
+def chocolatey_package(app: Application) -> str:
+    """Return the Chocolatey package that puts a row back, or ''."""
+    name = app.name if app.app_type == "Chocolatey" else app.chocolatey_id
+    return name if _package_literal(name) else ""
 
 
 def _winget_id_literal(app: Application) -> str:
@@ -336,6 +342,9 @@ def removal_action(app: Application, blocked: bool = False) -> Optional[ScriptAc
 
 def install_action(app: Application, exact_versions: bool = False) -> ScriptAction:
     """Return the package-manager install entry for a row, or a manual note."""
+    package = _package_literal(app.chocolatey_id)
+    if package:
+        return ScriptAction(f"choco install {package} -y", package_manager=True)
     winget_id = _winget_id_literal(app)
     if winget_id:
         version = _version_argument(app.version) if exact_versions else ""
@@ -421,6 +430,8 @@ function Invoke-Step {
         return
     }
     Write-Host "[run] ${Label}: $command" -ForegroundColor Cyan
+    # Python runs a pip.py from the current folder before the real one.
+    Push-Location -LiteralPath ([Environment]::SystemDirectory)
     try {
         $global:LASTEXITCODE = 0
         & $Action
@@ -429,6 +440,8 @@ function Invoke-Step {
     } catch {
         Write-Warning "Failed: ${Label}: $($_.Exception.Message)"
         $script:failed++
+    } finally {
+        Pop-Location
     }
 }
 """
