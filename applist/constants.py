@@ -92,24 +92,25 @@ SCAN_SOURCE_ALIASES = {
     "debloat": {"store", "provisioned", "services", "scheduled_tasks", "startup"},
 }
 
-TYPE_FILTERS = [
-    "All Types",
-    "Desktop",
-    "Store",
-    "Unregistered",
-    "Chocolatey",
-    "Scoop",
-    "Python (pip)",
-    "Startup",
-    "Portable",
-    "Driver",
-    "Windows Feature",
-    "WSL Distro",
-    "Winget",
-    "Service",
-    "Scheduled Task",
-    "Provisioned Package",
-]
+# Type filter option -> the type its rows carry.
+APP_TYPES = {
+    "Desktop": "Desktop",
+    "Store": "Store App",
+    "Unregistered": "Desktop (Unregistered)",
+    "Chocolatey": "Chocolatey",
+    "Scoop": "Scoop",
+    "Python (pip)": "Python Package",
+    "Startup": "Startup",
+    "Portable": "Portable",
+    "Driver": "Driver",
+    "Windows Feature": "Windows Feature",
+    "WSL Distro": "WSL Distro",
+    "Service": "Service",
+    "Scheduled Task": "Scheduled Task",
+    "Provisioned Package": "Provisioned Package",
+    "Winget": "Winget",
+}
+TYPE_FILTERS = ["All Types", *APP_TYPES]
 
 # Known heavy startup entries (folded in from SoftwareScannerGUI's impact rating).
 # Matched as substrings against the normalized startup entry name/command.
@@ -123,15 +124,30 @@ STARTUP_HIGH_IMPACT = {
     "malwarebytes", "mcafee", "norton", "avast", "avg",
 }
 
-SOURCE_FILTERS = [
-    "All Sources",
-    "Registry",
-    "Program Files",
-    "Microsoft Store",
-    "Package Managers",
-    "Python",
-    "Winget Matched",
-]
+# What each scan source writes in its rows' Source column.
+ROW_SOURCES = {
+    "registry": {source_name for _hive, _path, source_name in REGISTRY_PATHS},
+    "store": {"Microsoft Store"},
+    "program_files": {"Program Files Scan"},
+    "chocolatey": {"Chocolatey"},
+    "scoop": {"Scoop"},
+    "pip": {"Python (pip)"},
+    "startup": {"HKLM Run", "HKLM RunOnce", "HKCU Run", "HKCU RunOnce", "Startup Folder"},
+    "portable": {"Portable"},
+    "drivers": {"Driver"},
+    "features": {"Windows Feature"},
+    "wsl": {"WSL"},
+    "services": {"Service"},
+    "scheduled_tasks": {"Scheduled Task"},
+    "provisioned": {"Provisioned Package"},
+    "winget": {"winget"},
+}
+# Source filter option -> the Source values it shows.
+SOURCE_FILTERS = {
+    "All Sources": None,
+    **{name: ROW_SOURCES[source] for source, name in SCAN_SOURCES.items()},
+    "Package Managers": ROW_SOURCES["chocolatey"] | ROW_SOURCES["scoop"],
+}
 
 UPGRADE_FILTERS = [
     "Any Upgrade State",

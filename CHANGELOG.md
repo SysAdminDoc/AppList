@@ -6,16 +6,23 @@ All notable changes to AppList will be documented in this file.
 
 ### Added
 - `--exact-versions` makes Winget and restore bundle exports ask for the versions you had. Without it winget installs the newest ones, as before.
+- The Export menu has a "Use Exact Winget Versions" switch, which only the command line had before.
+- You can filter the window by any scan source, including services, scheduled tasks, drivers and startup items.
 - Restore bundles say how many apps they can bring back and with which tools, both when you export one and when you check it.
 - `--validate-bundle` finds files that were changed, added or lost since the bundle was made, and restore files that don't match the inventory. It also refuses zips with links, duplicates, oversized files or names that could land outside the folder. Older bundles still pass, with a warning that they carry no checksums.
 
 ### Changed
 - Install, removal and restore scripts all start as a dry run. Add `-Run` to make changes. The removal script also needs `-AllowPackageManagers` before it uses winget, Chocolatey, Scoop or pip.
+- Exports moved into one Export menu. Columns, baselines and diagnostics are in a Tools menu beside it.
 - A cancelled or failed scan no longer empties the window. The last full scan stays, and you can switch to the rows the unfinished one found. Those are labeled as partial, exports of them have PARTIAL in the file name, and they can't be saved or compared as a baseline.
 - AppList no longer runs a program's own uninstall command, because any other program could have changed it. The right-click menu copies the command for you to check and can open Installed apps in Windows Settings. MSI and Microsoft Store apps still uninstall from the menu, and AppList now tells you whether it worked.
 - The PowerShell install script gets the newest version of each winget package. Add `--exact-versions` for the versions you had.
 
 ### Fixed
+- Every button fits in the window. Restore Bundle, Diagnostics, Baseline, Compare and Columns used to sit past the right edge, even at the default size.
+- The Service, Scheduled Task and Provisioned Package filters work. They showed every row before.
+- The scan keeps its phase number on screen, and the percentage follows it. Measuring folder sizes, usually the longest part, used to sit still.
+- Hidden columns take up no space.
 - App names can't run as code in the scripts AppList writes. A line break, a quote or a name like `--%` was enough before.
 - "Uninstall" on a startup item no longer starts the program. The menu now offers to copy its startup command instead.
 - The removal script leaves out programs that Windows itself won't uninstall, such as Microsoft Edge on some PCs. It also stopped guessing at Store apps by part of their name, which could have removed the wrong ones.

@@ -113,9 +113,10 @@ class ApplicationScanner:
         """Cancel the scanning operation."""
         self._cancelled = True
 
-    def _update_progress(self, value: float, maximum: float = 100):
+    def _update_progress(self, part: float = 0):
+        """Report the finished stages, plus how much of the current one is done."""
         if self.progress_callback:
-            self.progress_callback(value, maximum)
+            self.progress_callback(max(self._scan_stage_index - 1, 0) + part, self._scan_stage_total)
 
     def _update_status(self, status: str):
         if self.status_callback:
@@ -353,7 +354,8 @@ class ApplicationScanner:
         return total // 1024
 
     def _apply_measured_sizes(self):
-        for app in self.applications:
+        for index, app in enumerate(self.applications):
+            self._update_progress(index / len(self.applications))
             if app.install_location and os.path.isdir(app.install_location):
                 size_kb = self._measure_directory_size_kb(app.install_location)
                 if size_kb > 0:
@@ -362,7 +364,6 @@ class ApplicationScanner:
     def scan_startup_items(self) -> List[Application]:
         """Scan auto-start entries from registry Run keys and Startup folders."""
         apps: List[Application] = []
-        self._update_status("Scanning startup items...")
 
         run_keys = [
             (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Run", "HKLM Run"),
@@ -425,7 +426,6 @@ class ApplicationScanner:
     def scan_portable_apps(self) -> List[Application]:
         """Scan common portable-app directories for standalone executables."""
         apps: List[Application] = []
-        self._update_status("Scanning portable applications...")
 
         candidates = []
         localappdata = os.environ.get("LOCALAPPDATA", "")
@@ -473,7 +473,6 @@ class ApplicationScanner:
     def scan_windows_features(self) -> List[Application]:
         """Scan enabled Windows optional features."""
         apps: List[Application] = []
-        self._update_status("Scanning Windows optional features...")
         try:
             result = self._run_command(
                 ["powershell", "-NoProfile", "-Command",
@@ -508,7 +507,6 @@ class ApplicationScanner:
     def scan_drivers(self) -> List[Application]:
         """Scan third-party drivers via pnputil /enum-drivers."""
         apps: List[Application] = []
-        self._update_status("Scanning installed drivers...")
         try:
             result = self._run_command(
                 ["pnputil", "/enum-drivers"],
@@ -571,7 +569,6 @@ class ApplicationScanner:
     def scan_wsl_distros(self) -> List[Application]:
         """Scan WSL distributions via wsl --list --verbose."""
         apps: List[Application] = []
-        self._update_status("Scanning WSL distributions...")
         try:
             result = self._run_command(
                 ["wsl", "--list", "--verbose"],
@@ -616,7 +613,6 @@ class ApplicationScanner:
     def scan_services(self) -> List[Application]:
         """Scan Windows services (folded in from SoftwareScannerGUI)."""
         apps: List[Application] = []
-        self._update_status("Scanning Windows services...")
         try:
             result = self._run_command(
                 ["powershell", "-NoProfile", "-Command",
@@ -661,7 +657,6 @@ class ApplicationScanner:
     def scan_scheduled_tasks(self) -> List[Application]:
         """Scan enabled scheduled tasks (folded in from SoftwareScannerGUI)."""
         apps: List[Application] = []
-        self._update_status("Scanning scheduled tasks...")
         try:
             result = self._run_command(
                 ["powershell", "-NoProfile", "-Command",
@@ -715,7 +710,6 @@ class ApplicationScanner:
         rights; degrades gracefully to an empty list otherwise.
         """
         apps: List[Application] = []
-        self._update_status("Scanning provisioned packages...")
         try:
             result = self._run_command(
                 ["powershell", "-NoProfile", "-Command",
@@ -1050,13 +1044,11 @@ class ApplicationScanner:
         if not self.applications:
             return
 
-        self._update_status("Reading last-used activity...")
-        self._update_progress(84)
 
         userassist_map = self._build_userassist_last_used_map()
-        self._update_progress(86)
+        self._update_progress(1 / 3)
         prefetch_map = self._build_prefetch_last_used_map()
-        self._update_progress(88)
+        self._update_progress(2 / 3)
         appcompat_map = self._build_appcompat_cache_map()
         if not userassist_map and not prefetch_map and not appcompat_map:
             return
@@ -1212,8 +1204,6 @@ class ApplicationScanner:
         if not self.applications:
             return
 
-        self._update_status("Hashing executable files...")
-        self._update_progress(92)
 
         cache = self._load_hash_cache()
         cache_changed = False
@@ -1240,7 +1230,7 @@ class ApplicationScanner:
             app.virustotal_url = f"https://www.virustotal.com/gui/file/{sha256_hash}"
 
             if index % 10 == 0:
-                self._update_progress(92 + (index / max(total, 1)) * 7)
+                self._update_progress(index / total)
 
         if cache_changed:
             self._save_hash_cache(cache)
@@ -1288,8 +1278,7 @@ class ApplicationScanner:
             if self._cancelled:
                 break
 
-            self._update_status(f"Scanning registry: {source_name}...")
-            self._update_progress((idx / total_paths) * 20)
+            self._update_progress(idx / total_paths)
 
             try:
                 arch = "64-bit" if "WOW6432Node" not in path else "32-bit"
@@ -1374,8 +1363,6 @@ class ApplicationScanner:
     def scan_store_apps(self) -> List[Application]:
         """Scan Microsoft Store / UWP applications."""
         apps = []
-        self._update_status("Scanning Microsoft Store apps...")
-        self._update_progress(22)
 
         try:
             # Use PowerShell to get AppX packages
@@ -1400,7 +1387,7 @@ class ApplicationScanner:
                     if self._cancelled:
                         break
 
-                    self._update_progress(22 + (idx / total) * 12)
+                    self._update_progress(idx / total)
 
                     name = pkg.get("Name", "")
                     if not name:
@@ -1448,8 +1435,6 @@ class ApplicationScanner:
     def scan_program_files(self) -> List[Application]:
         """Scan Program Files directories for additional applications."""
         apps = []
-        self._update_status("Scanning Program Files directories...")
-        self._update_progress(36)
 
         program_dirs = [
             os.environ.get("ProgramFiles", r"C:\Program Files"),
@@ -1471,7 +1456,7 @@ class ApplicationScanner:
                     if self._cancelled:
                         break
 
-                    self._update_progress(36 + ((dir_idx * len(subdirs) + sub_idx) / (total_dirs * max(len(subdirs), 1))) * 14)
+                    self._update_progress((dir_idx + sub_idx / len(subdirs)) / total_dirs)
 
                     full_path = os.path.join(program_dir, subdir)
                     if not os.path.isdir(full_path):
@@ -1533,8 +1518,6 @@ class ApplicationScanner:
         if not os.path.isdir(choco_lib):
             return apps
 
-        self._update_status("Scanning Chocolatey packages...")
-        self._update_progress(52)
 
         try:
             pkg_dirs = [d for d in os.listdir(choco_lib) if os.path.isdir(os.path.join(choco_lib, d))]
@@ -1607,8 +1590,6 @@ class ApplicationScanner:
         if not os.path.isdir(scoop_apps):
             return apps
 
-        self._update_status("Scanning Scoop packages...")
-        self._update_progress(58)
 
         try:
             app_dirs = [d for d in os.listdir(scoop_apps)
@@ -1681,8 +1662,6 @@ class ApplicationScanner:
     def scan_pip(self) -> List[Application]:
         """Scan pip-installed Python packages."""
         apps: List[Application] = []
-        self._update_status("Scanning Python (pip) packages...")
-        self._update_progress(64)
 
         interpreter = self._find_pip_interpreter()
         if interpreter is None:
@@ -1725,7 +1704,6 @@ class ApplicationScanner:
     def _build_winget_map(self) -> Dict[str, str]:
         """Build a normalized-name -> winget-package-ID map via winget list."""
         winget_map: Dict[str, str] = {}
-        self._update_progress(73)
         try:
             # Try JSON output (winget 1.6+)
             result = self._run_command(
@@ -1940,7 +1918,6 @@ class ApplicationScanner:
     def _build_upgrade_map(self) -> Dict[str, str]:
         """Build a winget_id -> new_version map via winget upgrade."""
         upgrade_map: Dict[str, str] = {}
-        self._update_progress(75)
         try:
             result = self._run_command(
                 ["winget", "upgrade", "--accept-source-agreements",
@@ -2079,6 +2056,7 @@ class ApplicationScanner:
                 # List what a cancelled scan never got to.
                 self.scan_diagnostics.append(ScanDiagnostic(source=source, status="cancelled"))
                 return []
+            self._update_progress()
             if not enabled:
                 self._update_status(f"{stage_status} (skipped)")
                 self._record_skipped_source(source)
@@ -2203,7 +2181,7 @@ class ApplicationScanner:
         # Sort by name
         self.applications.sort(key=lambda x: x.name.lower())
 
-        self._update_progress(100)
+        self._update_progress(1)
         self._update_status(f"Scan complete. Found {len(self.applications)} applications.")
 
         return self.applications

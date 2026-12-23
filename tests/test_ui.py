@@ -7,6 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
+from applist.constants import SCAN_SOURCES, SOURCE_FILTERS, TYPE_FILTERS
 from applist.models import Application, ScanDiagnostic, ScanResult
 from applist.ui import (
     AppListWindow,
@@ -44,6 +45,7 @@ class WingetExportTests(unittest.TestCase):
         window = SimpleNamespace(
             filtered_apps=apps,
             redact_exports_var=SimpleNamespace(get=lambda: False),
+            exact_versions_var=SimpleNamespace(get=lambda: False),
             shown_scan=None,
             _ensure_exportable_rows=lambda: True,
             _update_status=mock.Mock(),
@@ -196,9 +198,9 @@ class ScanTests(unittest.TestCase):
             with self.subTest(problem=problem):
                 window = mock.Mock(shown_scan=ScanResult([], [], problem))
                 AppListWindow._set_export_buttons_enabled(window, True)
-                window.export_csv_btn.configure.assert_called_once_with(state="normal")
-                window.baseline_btn.configure.assert_called_once_with(state=expected)
-                window.compare_btn.configure.assert_called_once_with(state=expected)
+                window.export_button.configure.assert_called_once_with(state="normal")
+                window.tools_menu.entryconfigure.assert_any_call("Save Baseline", state=expected)
+                window.tools_menu.entryconfigure.assert_any_call("Compare with Baseline", state=expected)
 
     def test_scan_log_records_every_source_and_whether_the_scan_finished(self):
         result = ScanResult(
@@ -286,6 +288,106 @@ class UninstallTests(unittest.TestCase):
                 entries = {call.args[0]: call.kwargs for call in window.context_menu.entryconfig.call_args_list}
                 self.assertEqual(entries[3]["label"], copy_label)
                 self.assertEqual(entries[11], {"label": label, "state": state})
+
+
+class ToolbarTests(unittest.TestCase):
+    def _menus(self):
+        """Build the toolbar on stand-in widgets and return its two menus."""
+        window = mock.Mock()
+        window._create_menu.side_effect = [mock.Mock(), mock.Mock()]
+        with mock.patch("applist.ui.ctk"), mock.patch("applist.ui.tk"), mock.patch("applist.ui.SecondaryButton"):
+            AppListWindow._create_toolbar(window)
+        return window
+
+    def test_menus_reach_every_export_and_tool_once(self):
+        window = self._menus()
+        exports = [getattr(window, name) for name in vars(AppListWindow) if name.startswith("_export_")]
+        self.assertEqual(len(exports), 11)
+        for menu, expected in (
+            (window.export_menu, exports),
+            (window.tools_menu, [window._show_column_chooser, window._save_baseline,
+                                 window._compare_baseline, window._show_diagnostics]),
+        ):
+            commands = [call.kwargs["command"] for call in menu.add_command.call_args_list]
+            self.assertCountEqual([id(command) for command in commands], [id(command) for command in expected])
+
+    def test_diagnostics_open_only_after_a_scan_recorded_some(self):
+        for diagnostics, expected in (([], "disabled"), ([ScanDiagnostic("Services", "ok")], "normal")):
+            with self.subTest(diagnostics=diagnostics):
+                window = mock.Mock(shown_scan=None, scan_diagnostics=diagnostics)
+                AppListWindow._set_export_buttons_enabled(window, False)
+                window.tools_menu.entryconfigure.assert_any_call("Scan Diagnostics", state=expected)
+
+    def test_exact_versions_choice_reaches_every_winget_export(self):
+        for name, method in (
+            ("write_winget_export", "_export_winget"),
+            ("write_powershell_export", "_export_ps1"),
+            ("write_restore_bundle_export", "_export_bundle"),
+        ):
+            for exact in (True, False):
+                with self.subTest(export=name, exact=exact), \
+                        mock.patch("applist.ui.filedialog.asksaveasfilename", return_value="out"), \
+                        mock.patch("applist.ui.messagebox"), \
+                        mock.patch("applist.ui.describe_coverage"), \
+                        mock.patch(f"applist.ui.{name}") as write:
+                    write.return_value = mock.MagicMock()
+                    window = mock.Mock(shown_scan=None, filtered_apps=[Application(name="A", winget_id="Acme.A")])
+                    window.redact_exports_var.get.return_value = False
+                    window.exact_versions_var.get.return_value = exact
+                    getattr(AppListWindow, method)(window)
+                    self.assertIs(write.call_args.kwargs["exact_versions"], exact)
+
+
+class FilterTests(unittest.TestCase):
+    # (type filter, row type, source filter, every Source value the scanner writes for it)
+    ROWS = (
+        ("Desktop", "Desktop", "Windows Registry", ("HKLM64", "HKLM32", "HKCU")),
+        ("Store", "Store App", "Microsoft Store", ("Microsoft Store",)),
+        ("Unregistered", "Desktop (Unregistered)", "Program Files", ("Program Files Scan",)),
+        ("Chocolatey", "Chocolatey", "Chocolatey", ("Chocolatey",)),
+        ("Scoop", "Scoop", "Scoop", ("Scoop",)),
+        ("Python (pip)", "Python Package", "Python (pip)", ("Python (pip)",)),
+        ("Startup", "Startup", "Startup Items",
+         ("HKLM Run", "HKLM RunOnce", "HKCU Run", "HKCU RunOnce", "Startup Folder")),
+        ("Portable", "Portable", "Portable Apps", ("Portable",)),
+        ("Driver", "Driver", "Drivers", ("Driver",)),
+        ("Windows Feature", "Windows Feature", "Windows Features", ("Windows Feature",)),
+        ("WSL Distro", "WSL Distro", "WSL Distros", ("WSL",)),
+        ("Service", "Service", "Services", ("Service",)),
+        ("Scheduled Task", "Scheduled Task", "Scheduled Tasks", ("Scheduled Task",)),
+        ("Provisioned Package", "Provisioned Package", "Provisioned Packages", ("Provisioned Package",)),
+        ("Winget", "Winget", "winget", ("winget",)),
+    )
+
+    def _filtered(self, type_filter="All Types", source_filter="All Sources"):
+        window = mock.Mock(applications=[
+            Application(name=f"{app_type} from {source}", app_type=app_type, source=source)
+            for _label, app_type, _name, sources in self.ROWS for source in sources
+        ])
+        window.search_var.get.return_value = ""
+        window.filter_var.get.return_value = type_filter
+        window.source_filter_var.get.return_value = source_filter
+        window.upgrade_filter_var.get.return_value = "Any Upgrade State"
+        AppListWindow._apply_filters(window)
+        return {(app.app_type, app.source) for app in window.filtered_apps}
+
+    def test_every_type_and_source_option_shows_only_its_own_rows(self):
+        for label, app_type, name, sources in self.ROWS:
+            expected = {(app_type, source) for source in sources}
+            with self.subTest(type=label):
+                self.assertEqual(self._filtered(type_filter=label), expected)
+            with self.subTest(source=name):
+                self.assertEqual(self._filtered(source_filter=name), expected)
+        self.assertEqual(len(self._filtered()), sum(len(row[3]) for row in self.ROWS))
+        self.assertEqual(
+            self._filtered(source_filter="Package Managers"),
+            {("Chocolatey", "Chocolatey"), ("Scoop", "Scoop")},
+        )
+
+    def test_options_cover_every_scan_source(self):
+        self.assertEqual(TYPE_FILTERS, ["All Types", *(row[0] for row in self.ROWS)])
+        self.assertEqual(list(SOURCE_FILTERS), ["All Sources", *SCAN_SOURCES.values(), "Package Managers"])
+        self.assertEqual({row[2] for row in self.ROWS}, set(SCAN_SOURCES.values()))
 
 
 class FilterDebounceTests(unittest.TestCase):

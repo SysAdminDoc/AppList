@@ -99,6 +99,44 @@ class ScannerTests(unittest.TestCase):
         self.assertIn("Phase 18/18: Measuring installed directory sizes...", statuses)
         self.assertFalse(any("/9" in status for status in statuses))
 
+    def test_every_phase_keeps_its_number_on_screen_and_moves_progress_by_one_stage(self):
+        statuses, progress = [], []
+        scanner = ApplicationScanner(
+            progress_callback=lambda value, maximum: progress.append((value, maximum)),
+            status_callback=statuses.append,
+        )
+        starts = {}
+
+        def next_stage(label, real=scanner._next_stage):
+            starts[scanner._scan_stage_index + 1] = len(progress)
+            return real(label)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            for name in ("Alpha", "Beta"):
+                (Path(tmp) / name).mkdir()
+                (Path(tmp) / name / f"{name}.exe").write_bytes(b"MZ")
+            folders = dict.fromkeys(
+                ("ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA", "APPDATA", "PROGRAMDATA",
+                 "USERPROFILE", "ChocolateyInstall", "SCOOP", "SystemRoot"), tmp,
+            )
+            with mock.patch.dict("os.environ", folders), \
+                    mock.patch.object(scanner_module, "winreg", FakeWinreg({})), \
+                    mock.patch.object(scanner, "_next_stage", side_effect=next_stage), \
+                    mock.patch.object(scanner, "_run_command", side_effect=FileNotFoundError("not here")), \
+                    mock.patch("sys.stderr", io.StringIO()):
+                scanner.scan_all()
+
+        self.assertEqual({app.name for app in scanner.applications}, {"[Folder] Alpha", "[Folder] Beta"})
+        self.assertEqual(len(starts), 18)
+        for status, stage in zip(statuses, range(1, 19), strict=False):
+            self.assertTrue(status.startswith(f"Phase {stage}/18: "), statuses)
+        self.assertEqual(len(statuses), 19)
+        self.assertEqual({maximum for _value, maximum in progress}, {18})
+        values = [value for value, _maximum in progress]
+        self.assertEqual(values, sorted(values))
+        self.assertEqual([values[starts[stage]] for stage in range(1, 19)], list(range(18)))
+        self.assertEqual(values[-1], 18)
+
     def test_registry_scan_deduplicates_and_parses_fields(self):
         fake_registry = {
             r"SOFTWARE\TestApps": {

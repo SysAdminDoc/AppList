@@ -8,10 +8,19 @@ from contextlib import redirect_stdout
 from io import StringIO
 from pathlib import Path
 
-from applist.cli import run_cli
+from applist.cli import build_cli_parser, run_cli
+from applist.constants import SCAN_SOURCES, parse_include_sources
 
 
 class CliTests(unittest.TestCase):
+    def test_help_names_every_source_and_group_it_accepts(self):
+        help_text = " ".join(build_cli_parser().format_help().split())
+        listed = help_text.split("Comma-separated sources to scan: ")[1].split(" --")[0]
+        sources, groups = listed.rstrip(".").split(". Or a group: ")
+        self.assertEqual(sources.split(", "), list(SCAN_SOURCES))
+        for group in groups.split(", "):
+            self.assertTrue(parse_include_sources(group), group)
+
     def test_diff_mode_writes_text_report(self):
         with tempfile.TemporaryDirectory() as tmp:
             old_path = Path(tmp) / "old.json"

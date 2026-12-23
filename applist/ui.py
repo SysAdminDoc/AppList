@@ -20,6 +20,7 @@ from . import APP_NAME, APP_VERSION, APP_SUBTITLE
 from .bundles import WINGET_IMPORT_OPTIONS, describe_coverage
 from .commands import launchable_uninstall
 from .constants import (
+    APP_TYPES,
     COLORS,
     TYPE_FILTERS,
     SOURCE_FILTERS,
@@ -273,6 +274,7 @@ class AppListWindow(ctk.CTk):
         self.group_by_source_var = tk.BooleanVar(value=False)
         self.group_by_var = tk.StringVar(value="None")
         self.redact_exports_var = tk.BooleanVar(value=False)
+        self.exact_versions_var = tk.BooleanVar(value=False)
         self.is_scanning = False
         self.scan_has_run = False
         self._filter_debounce_id = None
@@ -507,7 +509,7 @@ class AppListWindow(ctk.CTk):
             stats_frame,
             "Other",
             "0",
-            "Unregistered, package, and Python",
+            "Packages, drivers, services and more",
             COLORS["accent_warning"],
         )
         self.stats_unregistered.pack(side="left", fill="both", expand=True)
@@ -551,14 +553,14 @@ class AppListWindow(ctk.CTk):
             placeholder_text_color=COLORS["text_muted"],
             corner_radius=8,
         )
-        self.search_entry.pack(side="left")
+        self.search_entry.pack(side="left", fill="x", expand=True)
 
         self.filter_var = tk.StringVar(value="All Types")
         self.filter_dropdown = ctk.CTkComboBox(
             top_row,
             values=TYPE_FILTERS,
             variable=self.filter_var,
-            width=150,
+            width=180,
             height=38,
             font=ctk.CTkFont(family="Segoe UI", size=12),
             fg_color=COLORS["bg_card"],
@@ -576,9 +578,9 @@ class AppListWindow(ctk.CTk):
         self.source_filter_var = tk.StringVar(value="All Sources")
         self.source_filter_dropdown = ctk.CTkComboBox(
             top_row,
-            values=SOURCE_FILTERS,
+            values=list(SOURCE_FILTERS),
             variable=self.source_filter_var,
-            width=170,
+            width=190,
             height=38,
             font=ctk.CTkFont(family="Segoe UI", size=12),
             fg_color=COLORS["bg_card"],
@@ -684,50 +686,63 @@ class AppListWindow(ctk.CTk):
         )
         self.redact_exports_checkbox.pack(side="left", padx=(0, 10))
 
-        self.export_txt_btn = SecondaryButton(export_frame, text="TXT", width=66, command=self._export_txt)
-        self.export_txt_btn.pack(side="left", padx=(0, 6))
+        self.export_menu = self._create_menu()
+        for group in (
+            (
+                ("Text", self._export_txt),
+                ("CSV", self._export_csv),
+                ("Markdown", self._export_markdown),
+                ("JSON", self._export_json),
+                ("HTML Dashboard", self._export_html),
+            ),
+            (
+                ("Winget Packages", self._export_winget),
+                ("pip Requirements", self._export_pip),
+                ("Chocolatey Packages", self._export_choco),
+                ("Restore Bundle", self._export_bundle),
+            ),
+            (
+                ("PowerShell Install Script", self._export_ps1),
+                ("Removal Script", self._export_removal),
+            ),
+        ):
+            for label, command in group:
+                self.export_menu.add_command(label=label, command=command)
+            self.export_menu.add_separator()
+        self.export_menu.add_checkbutton(label="Use Exact Winget Versions", variable=self.exact_versions_var)
+        self.export_button = SecondaryButton(
+            export_frame, text="Export ▾", width=100,
+            command=lambda: self._open_menu(self.export_menu, self.export_button),
+        )
+        self.export_button.pack(side="left", padx=(0, 6))
 
-        self.export_csv_btn = SecondaryButton(export_frame, text="CSV", width=66, command=self._export_csv)
-        self.export_csv_btn.pack(side="left", padx=(0, 6))
+        self.tools_menu = self._create_menu()
+        self.tools_menu.add_command(label="Choose Columns", command=self._show_column_chooser)
+        self.tools_menu.add_separator()
+        self.tools_menu.add_command(label="Save Baseline", command=self._save_baseline)
+        self.tools_menu.add_command(label="Compare with Baseline", command=self._compare_baseline)
+        self.tools_menu.add_separator()
+        self.tools_menu.add_command(label="Scan Diagnostics", command=self._show_diagnostics)
+        self.tools_button = SecondaryButton(
+            export_frame, text="Tools ▾", width=92,
+            command=lambda: self._open_menu(self.tools_menu, self.tools_button),
+        )
+        self.tools_button.pack(side="left")
 
-        self.export_md_btn = SecondaryButton(export_frame, text="MD", width=60, command=self._export_markdown)
-        self.export_md_btn.pack(side="left", padx=(0, 6))
+    def _create_menu(self) -> tk.Menu:
+        return tk.Menu(
+            self, tearoff=0,
+            bg=COLORS["bg_card"], fg=COLORS["text_primary"],
+            activebackground=COLORS["bg_hover"], activeforeground=COLORS["text_primary"],
+            disabledforeground=COLORS["text_muted"], selectcolor=COLORS["accent_primary"],
+        )
 
-        self.export_json_btn = SecondaryButton(export_frame, text="JSON", width=70, command=self._export_json)
-        self.export_json_btn.pack(side="left", padx=(0, 6))
-
-        self.export_html_btn = SecondaryButton(export_frame, text="HTML", width=70, command=self._export_html)
-        self.export_html_btn.pack(side="left", padx=(0, 6))
-
-        self.export_winget_btn = SecondaryButton(export_frame, text="Winget", width=80, command=self._export_winget)
-        self.export_winget_btn.pack(side="left", padx=(0, 6))
-
-        self.export_pip_btn = SecondaryButton(export_frame, text="pip", width=60, command=self._export_pip)
-        self.export_pip_btn.pack(side="left", padx=(0, 6))
-
-        self.export_choco_btn = SecondaryButton(export_frame, text="Choco", width=72, command=self._export_choco)
-        self.export_choco_btn.pack(side="left", padx=(0, 6))
-
-        self.export_ps1_btn = SecondaryButton(export_frame, text="PS1", width=54, command=self._export_ps1)
-        self.export_ps1_btn.pack(side="left", padx=(0, 6))
-
-        self.export_removal_btn = SecondaryButton(export_frame, text="Removal", width=84, command=self._export_removal)
-        self.export_removal_btn.pack(side="left", padx=(0, 6))
-
-        self.export_bundle_btn = SecondaryButton(export_frame, text="Bundle", width=84, command=self._export_bundle)
-        self.export_bundle_btn.pack(side="left", padx=(0, 6))
-
-        self.diagnostics_btn = SecondaryButton(export_frame, text="Diag", width=60, command=self._show_diagnostics)
-        self.diagnostics_btn.pack(side="left", padx=(0, 6))
-
-        self.baseline_btn = SecondaryButton(export_frame, text="Baseline", width=84, command=self._save_baseline)
-        self.baseline_btn.pack(side="left", padx=(0, 6))
-
-        self.compare_btn = SecondaryButton(export_frame, text="Compare", width=84, command=self._compare_baseline)
-        self.compare_btn.pack(side="left", padx=(0, 6))
-
-        self.columns_btn = SecondaryButton(export_frame, text="Columns", width=84, command=self._show_column_chooser)
-        self.columns_btn.pack(side="left")
+    def _open_menu(self, menu: tk.Menu, button: SecondaryButton):
+        """Drop a menu down from its button."""
+        try:
+            menu.tk_popup(button.winfo_rootx(), button.winfo_rooty() + button.winfo_height())
+        finally:
+            menu.grab_release()
 
     def _create_main_content(self):
         """Create the main content area with treeview."""
@@ -859,12 +874,7 @@ class AppListWindow(ctk.CTk):
         self.empty_action.pack(padx=28, pady=(0, 24))
 
         # Context menu
-        self.context_menu = tk.Menu(
-            self, tearoff=0,
-            bg=COLORS["bg_card"], fg=COLORS["text_primary"],
-            activebackground=COLORS["bg_hover"], activeforeground=COLORS["text_primary"],
-            disabledforeground=COLORS["text_muted"],
-        )
+        self.context_menu = self._create_menu()
         self.context_menu.add_command(label="Copy Name", command=self._copy_name)
         self.context_menu.add_command(label="Copy Install Location", command=self._copy_location)
         self.context_menu.add_command(label="Copy Registry Key", command=self._copy_registry)
@@ -934,18 +944,13 @@ class AppListWindow(ctk.CTk):
 
     def _set_export_buttons_enabled(self, enabled: bool):
         state = "normal" if enabled else "disabled"
-        for button in (
-            self.export_txt_btn, self.export_csv_btn, self.export_md_btn,
-            self.export_json_btn, self.export_winget_btn, self.export_html_btn,
-            self.export_pip_btn, self.export_choco_btn, self.export_ps1_btn,
-            self.export_removal_btn, self.export_bundle_btn,
-        ):
-            button.configure(state=state)
+        self.export_button.configure(state=state)
         # Comparing half a scan would report everything it missed as removed.
         if self.shown_scan is not None and not self.shown_scan.complete:
             state = "disabled"
-        self.baseline_btn.configure(state=state)
-        self.compare_btn.configure(state=state)
+        self.tools_menu.entryconfigure("Save Baseline", state=state)
+        self.tools_menu.entryconfigure("Compare with Baseline", state=state)
+        self.tools_menu.entryconfigure("Scan Diagnostics", state="normal" if self.scan_diagnostics else "disabled")
 
     def _update_pagination_controls(self, start: int, end: int):
         total = len(self.filtered_apps)
@@ -1021,7 +1026,7 @@ class AppListWindow(ctk.CTk):
         # The scan thread only writes to this queue. Tk isn't safe to call from there.
         events = queue.SimpleQueue()
         scanner = ApplicationScanner(
-            progress_callback=lambda value, maximum=100: events.put(("progress", value, maximum)),
+            progress_callback=lambda value, maximum: events.put(("progress", value, maximum)),
             status_callback=lambda status: events.put(("status", status)),
         )
         self.scanner = scanner
@@ -1106,7 +1111,6 @@ class AppListWindow(ctk.CTk):
         self.stats_desktop.set_value(str(kinds["Desktop"]))
         self.stats_store.set_value(str(kinds["Store App"]))
         self.stats_unregistered.set_value(str(len(self.applications) - kinds["Desktop"] - kinds["Store App"]))
-        self.diagnostics_btn.configure(state="normal" if self.scan_diagnostics else "disabled")
         self._apply_filters()
         self._refresh_scan_notice()
 
@@ -1308,8 +1312,8 @@ class AppListWindow(ctk.CTk):
     def _apply_filters(self):
         self.current_page = 0
         search_text = self.search_var.get().lower()
-        filter_type = self.filter_var.get()
-        source_filter = self.source_filter_var.get()
+        app_type = APP_TYPES.get(self.filter_var.get())
+        sources = SOURCE_FILTERS[self.source_filter_var.get()]
         upgrade_filter = self.upgrade_filter_var.get()
 
         self.filtered_apps = []
@@ -1325,35 +1329,9 @@ class AppListWindow(ctk.CTk):
                 if search_text not in searchable:
                     continue
 
-            type_map = {
-                "Desktop": "Desktop",
-                "Store": "Store App",
-                "Unregistered": "Desktop (Unregistered)",
-                "Chocolatey": "Chocolatey",
-                "Scoop": "Scoop",
-                "Python (pip)": "Python Package",
-                "Startup": "Startup",
-                "Portable": "Portable",
-                "Driver": "Driver",
-                "Windows Feature": "Windows Feature",
-                "WSL Distro": "WSL Distro",
-                "Winget": "Winget",
-            }
-            if filter_type in type_map and app.app_type != type_map[filter_type]:
+            if app_type and app.app_type != app_type:
                 continue
-
-            source_value = (app.source or "").lower()
-            if source_filter == "Registry" and source_value not in {"hklm64", "hklm32", "hkcu"}:
-                continue
-            elif source_filter == "Program Files" and source_value != "program files scan":
-                continue
-            elif source_filter == "Microsoft Store" and source_value != "microsoft store":
-                continue
-            elif source_filter == "Package Managers" and source_value not in {"chocolatey", "scoop"}:
-                continue
-            elif source_filter == "Python" and source_value != "python (pip)":
-                continue
-            elif source_filter == "Winget Matched" and not app.winget_id:
+            if sources is not None and app.source not in sources:
                 continue
 
             if upgrade_filter == "Updates Available" and not app.upgrade_available:
@@ -1551,7 +1529,10 @@ class AppListWindow(ctk.CTk):
         if not filepath:
             return
         try:
-            exported_count = write_winget_export(self.filtered_apps, filepath, redacted=self.redact_exports_var.get())
+            exported_count = write_winget_export(
+                self.filtered_apps, filepath,
+                redacted=self.redact_exports_var.get(), exact_versions=self.exact_versions_var.get(),
+            )
             self._update_status(f"Exported {exported_count} winget packages.")
             messagebox.showinfo("Export Complete",
                 f"Exported {exported_count} matched packages to:\n{filepath}\n\n"
@@ -1626,7 +1607,10 @@ class AppListWindow(ctk.CTk):
         if not filepath:
             return
         try:
-            count = write_powershell_export(self.filtered_apps, filepath, redacted=self.redact_exports_var.get())
+            count = write_powershell_export(
+                self.filtered_apps, filepath,
+                redacted=self.redact_exports_var.get(), exact_versions=self.exact_versions_var.get(),
+            )
             self._update_status(f"Exported {count} install commands to PS1.")
             messagebox.showinfo("Export Complete",
                 f"Exported {count} install commands to:\n{filepath}\n\n"
@@ -1678,6 +1662,7 @@ class AppListWindow(ctk.CTk):
                 filepath,
                 self.scan_diagnostics,
                 redacted=self.redact_exports_var.get(),
+                exact_versions=self.exact_versions_var.get(),
             )
             self._update_status(f"Exported restore bundle with {manifest['application_count']} applications.")
             messagebox.showinfo(
@@ -1894,7 +1879,7 @@ class AppListWindow(ctk.CTk):
             messagebox.showinfo("Baseline Saved",
                 f"Snapshot saved to:\n{self._baseline_path}\n\n"
                 f"{len(self.filtered_apps)} applications captured.\n"
-                "Run a new scan after changes, then click Compare.")
+                "Run a new scan after changes, then pick Compare with Baseline in the Tools menu.")
         except OSError as e:
             messagebox.showerror("Baseline Error", f"Failed to save baseline:\n{e}")
 
@@ -1904,7 +1889,7 @@ class AppListWindow(ctk.CTk):
         if not os.path.isfile(self._baseline_path):
             messagebox.showwarning("No Baseline",
                 "No baseline snapshot found.\n\n"
-                "Click Baseline to save the current state first.")
+                "Pick Save Baseline in the Tools menu first.")
             return
         import tempfile
         tmp_path = None
@@ -1985,19 +1970,7 @@ class AppListWindow(ctk.CTk):
             pass
 
     def _apply_column_visibility(self):
-        column_config = {
-            "name": 260, "publisher": 180, "version": 100, "install_date": 105,
-            "last_used_date": 145, "type": 132, "source": 132, "upgrade_available": 175,
-            "pin_status": 120, "winget_id": 200, "sha256_hash": 240, "virustotal": 105,
-            "consistency": 170, "size": 90, "architecture": 80, "install_location": 280,
-            "registry_key": 320, "measured_size": 110, "bloatware": 140,
-            "startup_impact": 120,
-        }
-        for col in self._all_columns:
-            if col in self._visible_columns:
-                self.tree.column(col, width=column_config.get(col, 120), minwidth=80)
-            else:
-                self.tree.column(col, width=0, minwidth=0)
+        self.tree.configure(displaycolumns=[col for col in self._all_columns if col in self._visible_columns])
 
     def _show_column_chooser(self):
         dialog = ctk.CTkToplevel(self)

@@ -56,7 +56,8 @@ A Windows application inventory tool for scanning, cataloging, comparing, and ex
 - 500-row table pagination for large inventories while exports still include the full filtered result set
 - Optional source-grouped view with expandable/collapsible source sections
 - Live search across names, publishers, versions, paths, sources, types, and Winget IDs
-- Type, source, and upgrade/data-quality filters
+- Filters for every app type and scan source, plus updates, pins and missing folders
+- Export and Tools menus that stay reachable in the smallest window (1200 x 700)
 - First-run, scanning, no-match, error, and empty-result states
 - Warning status when a scan completes with skipped or degraded sources
 - Right-click menu for copying details, opening folders and registry keys, and uninstalling
@@ -111,8 +112,9 @@ Or double-click `AppList.py` in Windows Explorer after dependencies are installe
 4. Click column headers to sort
 5. Right-click any item for context menu actions
 6. Double-click to open the install location
-7. Export the filtered view as TXT, CSV, Markdown, JSON, HTML, Winget, pip, Chocolatey, or restore bundle output
-8. Enable **Redact machine data** beside the export buttons before sharing an artifact; it removes host/account/profile metadata, registry and uninstall details, hashes, VirusTotal URLs, and diagnostic payloads from every writer
+7. Open the **Export** menu to save the filtered view as a report, a package list, a restore bundle or a script. Turn on **Use Exact Winget Versions** there to get the versions you have now instead of the newest ones
+8. Use the **Tools** menu to pick columns, save a baseline, compare against it, or see what each scan source reported
+9. Enable **Redact machine data** beside the Export menu before sharing an artifact; it removes host/account/profile metadata, registry and uninstall details, hashes, VirusTotal URLs, and diagnostic payloads from every writer
 
 ### CLI Mode
 
@@ -134,11 +136,11 @@ python AppList.py --compliance required-apps.txt -o compliance.json
 python AppList.py --export json --output apps.json --skip-network --skip-hashing --redact
 ```
 
-Supported export formats: `txt`, `csv`, `md`, `json`, `winget`, `html`, `pip`, `choco`, `ps1`, `bundle`.
+Supported export formats: `txt`, `csv`, `md`, `json`, `winget`, `html`, `pip`, `choco`, `ps1`, `removal`, `bundle`.
 
 `--redact` applies to every export writer, restore-bundle member, emitted diagnostics sidecar, and diff output. Without it, JSON, Markdown, and HTML include the local machine label by design.
 
-Supported source filters: `all`, `desktop`, `registry`, `store`, `program_files`, `chocolatey`, `scoop`, `pip`, `winget`, `startup`, `portable`, `drivers`, `features`, `wsl`.
+Sources for `--include`: `registry`, `store`, `program_files`, `chocolatey`, `scoop`, `pip`, `startup`, `portable`, `drivers`, `features`, `wsl`, `services`, `scheduled_tasks`, `provisioned`, `winget`. There are three groups too. `all` is the default, `desktop` covers the registry and Program Files, and `debloat` covers Store apps, provisioned packages, services, scheduled tasks and startup items.
 
 ### Tests and Local Build
 

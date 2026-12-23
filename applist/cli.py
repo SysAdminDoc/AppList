@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import List, Optional
 
 from . import APP_NAME, APP_VERSION
-from .constants import parse_include_sources
+from .constants import SCAN_SOURCES, parse_include_sources
 from .scanner import ApplicationScanner
 from .bundles import describe_coverage, validate_restore_bundle
 from .exports import (
@@ -70,10 +70,8 @@ def build_cli_parser() -> argparse.ArgumentParser:
         "--include",
         default="all",
         help=(
-            "Comma-separated sources to scan. Supported: all, desktop, registry, "
-            "store, program_files, chocolatey, scoop, pip, winget, startup, "
-            "portable, drivers, features, wsl, services, scheduled_tasks, "
-            "provisioned, debloat."
+            f"Comma-separated sources to scan: {', '.join(SCAN_SOURCES)}. "
+            "Or a group: all, desktop, debloat."
         ),
     )
     parser.add_argument(
