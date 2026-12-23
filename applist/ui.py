@@ -175,11 +175,18 @@ class PremiumButton(ctk.CTkButton):
             "font": ctk.CTkFont(family="Segoe UI", size=13, weight="bold"),
             "fg_color": COLORS["accent_primary"],
             "hover_color": COLORS["accent_secondary"],
-            "text_color": COLORS["text_primary"],
+            "text_color": COLORS["text_on_accent"],
             "text_color_disabled": COLORS["text_muted"],
         }
         default_config.update(kwargs)
         super().__init__(master, **default_config)
+
+    def configure(self, require_redraw=False, **kwargs):
+        if "state" in kwargs:
+            # A bright fill would make a disabled button look ready and its label unreadable.
+            fill = "bg_elevated" if kwargs["state"] == "disabled" else "accent_primary"
+            kwargs.setdefault("fg_color", COLORS[fill])
+        super().configure(require_redraw, **kwargs)
 
 
 class SecondaryButton(ctk.CTkButton):
@@ -634,12 +641,12 @@ class AppListWindow(ctk.CTk):
             height=38,
             font=ctk.CTkFont(family="Segoe UI", size=12),
             fg_color=COLORS["bg_input"],
-            button_color=COLORS["accent_primary"],
-            button_hover_color=COLORS["accent_secondary"],
+            button_color=COLORS["bg_elevated"],
+            button_hover_color=COLORS["bg_hover"],
             text_color=COLORS["text_primary"],
             dropdown_fg_color=COLORS["bg_card"],
             dropdown_text_color=COLORS["text_primary"],
-            dropdown_hover_color=COLORS["accent_primary"],
+            dropdown_hover_color=COLORS["bg_elevated"],
         )
         self.group_by_dropdown.pack(side="left")
 
@@ -685,6 +692,7 @@ class AppListWindow(ctk.CTk):
             text_color=COLORS["text_secondary"],
             fg_color=COLORS["accent_primary"],
             hover_color=COLORS["accent_secondary"],
+            checkmark_color=COLORS["text_on_accent"],
         )
         self.redact_exports_checkbox.pack(side="left", padx=(0, 10))
 
@@ -2092,6 +2100,7 @@ class AppListWindow(ctk.CTk):
                 font=ctk.CTkFont(family="Segoe UI", size=12),
                 fg_color=COLORS["accent_primary"],
                 hover_color=COLORS["accent_secondary"],
+                checkmark_color=COLORS["text_on_accent"],
                 text_color=COLORS["text_primary"],
             ).pack(anchor="w", pady=2)
 
@@ -2105,9 +2114,8 @@ class AppListWindow(ctk.CTk):
 
         btn_frame = ctk.CTkFrame(dialog, fg_color="transparent")
         btn_frame.pack(fill="x", padx=10, pady=(0, 10))
-        ctk.CTkButton(btn_frame, text="Apply", command=apply, width=100).pack(side="right", padx=5)
-        ctk.CTkButton(btn_frame, text="Cancel", command=dialog.destroy, width=100,
-                       fg_color=COLORS["bg_elevated"]).pack(side="right")
+        PremiumButton(btn_frame, text="Apply", command=apply, width=100).pack(side="right", padx=5)
+        SecondaryButton(btn_frame, text="Cancel", command=dialog.destroy, width=100).pack(side="right")
 
     def _on_double_click(self, event):
         self._open_location()

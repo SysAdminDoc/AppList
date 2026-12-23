@@ -22,12 +22,13 @@ COLORS = {
     "text_primary": "#cdd6f4",     # Text
     "text_secondary": "#bac2de",   # Subtext1
     "text_muted": "#a6adc8",       # Subtext0
+    "text_on_accent": "#11111b",   # Crust
     "border_subtle": "#313244",    # Surface0
     "border_strong": "#45475a",    # Surface1
     "border_accent": "#89b4fa",    # Blue
     "table_header": "#181825",     # Mantle
     "table_row_alt": "#1e1e2e",    # Base
-    "table_selected": "#585b70",   # Surface2
+    "table_selected": "#34436a",   # Blue mixed into Base, dark enough for every row color
 }
 
 # Registry paths for installed applications

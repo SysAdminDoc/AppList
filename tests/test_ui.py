@@ -2,10 +2,14 @@ import io
 import json
 import tempfile
 import threading
+import tkinter as tk
 import unittest
 from pathlib import Path
+from tkinter import ttk
 from types import SimpleNamespace
 from unittest import mock
+
+import customtkinter as ctk
 
 from applist.constants import SCAN_SOURCES, SOURCE_FILTERS, TYPE_FILTERS
 from applist.models import Application, ScanDiagnostic, ScanResult
@@ -17,6 +21,120 @@ from applist.ui import (
     get_page_bounds,
     get_source_group_counts,
 )
+
+
+# Which colors each widget draws its text in, and what is behind it.
+TEXT_PAIRS = {
+    ctk.CTkButton: (("text_color", "fg_color"), ("text_color", "hover_color")),
+    ctk.CTkLabel: (("text_color", "fg_color"),),
+    ctk.CTkEntry: (("text_color", "fg_color"), ("placeholder_text_color", "fg_color")),
+    ctk.CTkComboBox: (("text_color", "fg_color"), ("text_color", "button_color"), ("text_color", "button_hover_color")),
+    ctk.CTkOptionMenu: (("text_color", "fg_color"), ("text_color", "button_color"), ("text_color", "button_hover_color")),
+    ctk.CTkCheckBox: (("text_color", "bg_color"), ("checkmark_color", "fg_color"), ("checkmark_color", "hover_color")),
+    ctk.CTkTextbox: (("text_color", "fg_color"),),
+    tk.Menu: (("foreground", "background"), ("activeforeground", "activebackground")),
+}
+
+
+class ContrastTests(unittest.TestCase):
+    """The real window's colors, against the 4.5:1 that WCAG asks for."""
+
+    def setUp(self):
+        self.folder = tempfile.TemporaryDirectory()
+        self.addCleanup(self.folder.cleanup)
+        # Withdrawn from the start, so no window ever shows.
+        with mock.patch.dict("os.environ", APPDATA=self.folder.name), \
+                mock.patch.object(AppListWindow, "_set_dark_title_bar", AppListWindow.withdraw):
+            self.window = AppListWindow()
+        self.addCleanup(self.close)
+
+    def close(self):
+        # Timers left behind would report an error once their widgets are gone.
+        call = self.window.tk.call
+        for job in self.window.tk.splitlist(call("after", "info")):
+            call("after", "cancel", job)
+        self.window.destroy()
+
+    def ratio(self, one, other):
+        def luminance(color):
+            channels = [value / 65535 for value in self.window.winfo_rgb(color)]
+            red, green, blue = (c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4 for c in channels)
+            return 0.2126 * red + 0.7152 * green + 0.0722 * blue
+
+        dark, light = sorted((luminance(one), luminance(other)))
+        return (light + 0.05) / (dark + 0.05)
+
+    def pairs(self, widget):
+        """Yield (what, text color, color behind it) for a widget and everything in it."""
+        kind = next((kind for kind in TEXT_PAIRS if isinstance(widget, kind)), None)
+        self.assertTrue(kind or not hasattr(widget, "_text_color"), f"{type(widget).__name__} isn't in TEXT_PAIRS")
+
+        def color(name):
+            value = widget.cget(name)
+            value = widget.cget("bg_color") if value == "transparent" else value
+            return str(value) if kind is tk.Menu else widget._apply_appearance_mode(value)
+
+        if kind:
+            what = f"{kind.__name__} {getattr(widget, '_text', '')!r}"
+            for text, back in TEXT_PAIRS[kind]:
+                yield f"{what} {text} on {back}", color(text), color(back)
+            if kind is ctk.CTkButton:
+                state = widget.cget("state")
+                widget.configure(state="disabled")
+                yield f"{what} disabled", color("text_color_disabled"), color("fg_color")
+                widget.configure(state=state)
+            if kind is tk.Menu and widget.index("end") is not None:
+                entries = [entry for entry in range(widget.index("end") + 1) if widget.type(entry) != "separator"]
+                if any(widget.entrycget(entry, "state") == "disabled" for entry in entries):
+                    yield f"{what} disabled", color("disabledforeground"), color("background")
+                if any(widget.type(entry) == "checkbutton" for entry in entries):
+                    yield f"{what} check mark", color("selectcolor"), color("background")
+        for child in widget.winfo_children():
+            yield from self.pairs(child)
+
+    def assert_readable(self, pairs):
+        self.assertTrue(pairs)
+        poor = [f"{what}: {text} on {back} is {self.ratio(text, back):.2f}:1"
+                for what, text, back in pairs if self.ratio(text, back) < 4.5]
+        self.assertEqual(poor, [])
+
+    def test_every_widget_is_readable(self):
+        pairs = list(self.pairs(self.window))
+        for tone in ("idle", "progress", "warning", "error", ""):
+            self.window._set_status_tone(tone)
+            pairs += self.pairs(self.window.status_dot)
+        self.assertEqual({what.split()[0] for what, _text, _back in pairs}, {kind.__name__ for kind in TEXT_PAIRS})
+        self.assert_readable(pairs)
+
+    def test_the_column_chooser_is_readable(self):
+        with mock.patch.object(ctk.CTkToplevel, "grab_set"):
+            self.window._show_column_chooser()
+        dialog = next(child for child in self.window.winfo_children() if isinstance(child, ctk.CTkToplevel))
+        pairs = list(self.pairs(dialog))
+        self.assertEqual({what.split()[0] for what, _text, _back in pairs} - {"CTkLabel"}, {"CTkCheckBox", "CTkButton"})
+        self.assert_readable(pairs)
+
+    def test_table_rows_are_readable_in_every_state(self):
+        look_up, tree = ttk.Style(self.window).lookup, self.window.tree
+        pairs = []
+        for style, states in (("Premium.Treeview", ("", "selected")), ("Premium.Treeview.Heading", ("", "active"))):
+            for state in states:
+                back = look_up(style, "background", (state,))
+                pairs.append((f"{style} {state}", look_up(style, "foreground", (state,)), back))
+                if style == "Premium.Treeview":
+                    pairs += [(f"{tag} row {state}", str(tree.tag_configure(tag, "foreground")), back)
+                              for tag in ("ghost", "update", "group")]
+        self.assertEqual(len(pairs), 10)
+        self.assert_readable(pairs)
+        self.assertNotEqual(look_up("Premium.Treeview", "background", ("selected",)), look_up("Premium.Treeview", "background"))
+
+    def test_a_disabled_primary_button_does_not_look_ready(self):
+        button = self.window.scan_button
+        ready = button.cget("fg_color")
+        button.configure(state="disabled")
+        self.assertGreater(self.ratio(ready, button.cget("fg_color")), 3)
+        button.configure(state="normal")
+        self.assertEqual(button.cget("fg_color"), ready)
 
 
 class PaginationTests(unittest.TestCase):
