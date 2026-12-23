@@ -202,6 +202,41 @@ class GeneratedScriptTests(unittest.TestCase):
             ["choco", "install", str(bundle / "packages.config"), "-y"],
         ])
 
+    def test_a_name_that_turns_off_parsing_stays_an_ordinary_name(self):
+        # PowerShell reads --% as "stop parsing here", even inside quotes.
+        payload = "x | Out-Null; New-Item pwned #"
+        folder_payload = "\\a && Out-Null; New-Item pwned #\\"
+        service, task = "Set-Service -Name {} -StartupType Disabled", "Disable-ScheduledTask -TaskName {} -TaskPath {}"
+        apps = [
+            Application(name="--%", app_type="Service", uninstall_command=service.format(ps_quote(payload))),
+            Application(name="--%", app_type="Scheduled Task",
+                        uninstall_command=task.format(ps_quote("Plain"), ps_quote(folder_payload))),
+            Application(name="Stops", app_type="Service", uninstall_command=service.format("'--%'")),
+            Application(name="--%", winget_id="Acme.App"),
+            Application(name="--%", app_type="Chocolatey"),
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            write_removal_script_export(apps, str(folder / "removal.ps1"))
+            write_powershell_export(apps, str(folder / "install.ps1"))
+            script, install = without_admin_requirement(folder / "removal.ps1"), str(folder / "install.ps1")
+            runs = run_scripts(folder, [
+                {"name": "dry", "script": script},
+                {"name": "all", "script": script, "switches": ["Run", "AllowPackageManagers"]},
+                {"name": "install", "script": install, "switches": ["Run"]},
+            ])
+            self.assertFalse((folder / "pwned").exists())
+
+        self.assertEqual(runs["dry"]["calls"], [])
+        self.assertEqual(runs["dry"]["output"].count("[dry run]"), 4)
+        self.assertEqual(sorted(call[:3] for call in runs["all"]["calls"]), [
+            ["Disable-ScheduledTask", "-TaskName", "Plain"],
+            ["Set-Service", "-Name", "--%"],
+            ["Set-Service", "-Name", payload],
+            ["winget", "uninstall", "--id"],
+        ])
+        self.assertEqual([call[:2] for call in runs["install"]["calls"]], [["winget", "install"]])
+
 
 class RemovalActionTests(unittest.TestCase):
     def test_commands_that_cannot_be_rebuilt_become_review_notes(self):
@@ -233,6 +268,24 @@ class RemovalActionTests(unittest.TestCase):
 
         self.assertEqual(action.script, "")
         self.assertIn("no way to remove", action.note)
+
+    def test_redacting_does_not_make_a_program_removable(self):
+        edge = Application(name="Edge", winget_id="Microsoft.Edge", uninstall_registry_key=r"HKLM\...\Microsoft Edge")
+        with tempfile.TemporaryDirectory() as tmp:
+            for redacted in (False, True):
+                path = Path(tmp) / "removal.ps1"
+                with self.subTest(redacted=redacted):
+                    self.assertEqual(write_removal_script_export([edge], str(path), redacted=redacted), 0)
+                    self.assertIn("REVIEW: Edge: Windows lists no way to remove", path.read_text(encoding="utf-8-sig"))
+
+    def test_steps_that_may_be_someone_elses_are_marked(self):
+        for app, per_user in (
+            (Application(name="requests", app_type="Python Package"), True),
+            (Application(name="Unknown owner", winget_id="Acme.App", app_type="Winget"), True),
+            (Application(name="For everyone", winget_id="Acme.App", architecture="x64"), False),
+        ):
+            with self.subTest(app=app.name):
+                self.assertEqual(removal_action(app).per_user, per_user)
 
 
 class LaunchableUninstallTests(unittest.TestCase):

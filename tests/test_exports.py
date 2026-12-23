@@ -5,9 +5,11 @@ import tempfile
 import unittest
 import zipfile
 from pathlib import Path
+from unittest import mock
 
 from applist import JSON_SCHEMA_VERSION
 from applist.exports import (
+    count_without_winget_package,
     diff_json_snapshots,
     get_markdown_groups,
     redact_applications,
@@ -746,6 +748,35 @@ class ExportTests(unittest.TestCase):
                 rows = list(csv.reader(f))
         self.assertEqual(rows[0][-1], "Startup Impact")
         self.assertEqual(rows[1][-1], "High")
+
+    def test_left_out_count_matches_a_redacted_winget_file(self):
+        apps = [
+            Application(name="Oh My Posh", winget_id="JanDeDobbeleer.OhMyPosh"),
+            Application(name="Alpha", winget_id="Acme.Alpha"),
+            Application(name="By hand"),
+        ]
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict("os.environ", {"USERNAME": "jan"}):
+            path = Path(tmp) / "winget.json"
+            for redacted, left_out in ((False, 1), (True, 2)):
+                with self.subTest(redacted=redacted):
+                    exported = write_winget_export(apps, str(path), redacted=redacted)
+                    self.assertEqual(count_without_winget_package(apps, redacted), left_out)
+                    self.assertEqual(exported + left_out, len(apps))
+
+    def test_old_bundle_advice_counts_every_entry_winget_cannot_use(self):
+        ids = ["Acme.Alpha", "9NBLGGH4NNS1", r"ARP\Machine\X64\Local", "Spooler", "Acme.Cut" + chr(0x2026)]
+        packages = {"Sources": [{"Packages": [{"PackageIdentifier": value} for value in ids]}],
+                    "CreationDate": "2026-08-11T10:00:00"}
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "old.zip"
+            with zipfile.ZipFile(path, "w") as archive:
+                archive.writestr("manifest.json", '{"files": {}}')
+                archive.writestr("applist.json", '{"applications": []}')
+                archive.writestr("winget-packages.json", json.dumps(packages))
+            report = validate_restore_bundle(str(path))
+
+        self.assertIn("3 of 5 entries", "\n".join(report["warnings"]))
+        self.assertIn("extract the zip, then open the file in Notepad", "\n".join(report["errors"]))
 
 
 if __name__ == "__main__":

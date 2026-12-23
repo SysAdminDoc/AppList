@@ -320,7 +320,7 @@ def run_cli(argv: List[str]) -> int:
     if export_format == "bundle":
         print(describe_coverage(result["coverage"]))
     if export_format == "winget":
-        left_out = count_without_winget_package(apps)
+        left_out = count_without_winget_package(apps, args.redact)
         if left_out:
             print(f"Left out {left_out} of {len(apps)} rows that winget has no package for.")
 

@@ -15,7 +15,7 @@ All notable changes to AppList will be documented in this file.
 - The PowerShell install script gets the newest version of each winget package. Add `--exact-versions` for the versions you had.
 
 ### Fixed
-- App names can't run as code in the scripts AppList writes. A line break or a quote in a name was enough before.
+- App names can't run as code in the scripts AppList writes. A line break, a quote or a name like `--%` was enough before.
 - "Uninstall" on a startup item no longer starts the program. The menu now offers to copy its startup command instead.
 - The removal script leaves out programs that Windows itself won't uninstall, such as Microsoft Edge on some PCs. It also stopped guessing at Store apps by part of their name, which could have removed the wrong ones.
 - AppList.exe opens its window again. The v1.8.0 download stopped at an error that ended in `KeyError: 'bg_input'`.
@@ -26,6 +26,7 @@ All notable changes to AppList will be documented in this file.
 - A restore bundle doesn't install an app twice when both Chocolatey and winget know it.
 - Replacing a bundle folder keeps the old one until the new one is complete. A full disk could have cost you both.
 - The Winget export says how many rows it left out, in the window and on the command line.
+- `--validate-bundle` counts every entry in an old bundle that winget can't use, and says to extract a zip before you repair it.
 - `unmatched-skipped.md` lists every program you'll have to reinstall by hand. It used to skip one that shared its name with a program winget knew.
 - `--diff` and the other commands finish when an app name holds characters the console can't show. Sending the report to a file used to stop with an encoding error.
 - Running from source installs only the four packages AppList uses, on Python 3.11 or newer. The old list also brought in build tools, some of them with known security holes.

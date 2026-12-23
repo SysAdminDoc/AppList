@@ -50,6 +50,7 @@ UNINSTALL_RESULTS = {
     0: "{name} was uninstalled. Scan again to update the list.",
     1602: "You cancelled uninstalling {name}.",
     1605: "{name} was already gone. Scan again to update the list.",
+    1614: "{name} was already gone. Scan again to update the list.",
     1641: "{name} was uninstalled. Windows is restarting to finish.",
     3010: "{name} was uninstalled. Restart Windows to finish.",
 }
@@ -1470,7 +1471,7 @@ class AppListWindow(ctk.CTk):
     def _export_winget(self):
         if not self._ensure_exportable_rows():
             return
-        left_out = count_without_winget_package(self.filtered_apps)
+        left_out = count_without_winget_package(self.filtered_apps, self.redact_exports_var.get())
         if left_out == len(self.filtered_apps):
             self._update_status("No winget package IDs in the current filtered view.")
             messagebox.showwarning("No Winget IDs",

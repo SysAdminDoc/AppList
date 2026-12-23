@@ -18,7 +18,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Tuple
 
-from .commands import restore_method
+from .commands import restore_method, winget_id_source
 from .models import Application
 
 BUNDLE_SCHEMA = "AppListRestoreBundle/2.0"
@@ -186,7 +186,7 @@ def _winget_file_packages(data: Mapping[str, Any]) -> List[Dict[str, Any]]:
     ]
 
 
-def _check_winget_packages(content: str, restore_commands: str) -> Tuple[List[str], List[str]]:
+def _check_winget_packages(content: str, restore_commands: str, zipped: bool) -> Tuple[List[str], List[str]]:
     """Return the errors and warnings that decide whether winget can import a file."""
     name = "winget-packages.json"
     try:
@@ -210,7 +210,7 @@ def _check_winget_packages(content: str, restore_commands: str) -> Tuple[List[st
         if _WINGET_DATE.fullmatch(repaired):
             errors.append(
                 f"winget refuses {name} because its CreationDate has no time zone. To repair it, "
-                f"open the file in Notepad, change \"{created}\" to \"{repaired}\" and save. "
+                f"{'extract the zip, then ' if zipped else ''}open the file in Notepad, change \"{created}\" to \"{repaired}\" and save. "
                 f"Then run: winget import -i {name} {WINGET_IMPORT_OPTIONS}"
             )
         else:
@@ -226,13 +226,10 @@ def _check_winget_packages(content: str, restore_commands: str) -> Tuple[List[st
         warnings.append(
             f"{name} keeps versions where winget doesn't read them, so the newest versions get installed"
         )
-    local_ids = sum(
-        str(package.get("PackageIdentifier", "")).upper().startswith(("ARP\\", "MSIX\\"))
-        for package in packages
-    )
-    if local_ids:
+    unusable = sum(not winget_id_source(str(package.get("PackageIdentifier", ""))) for package in packages)
+    if unusable:
         warnings.append(
-            f"{local_ids} of {len(packages)} entries in {name} name programs that only the old PC "
+            f"{unusable} of {len(packages)} entries in {name} name programs that only the old PC "
             "knows. Reinstall those by hand"
         )
     if packages and "winget import" in restore_commands and "--ignore-unavailable" not in restore_commands:
@@ -357,7 +354,7 @@ def validate_restore_bundle(bundle_path: str) -> Dict[str, Any]:
 
     if "winget-packages.json" in texts:
         winget_errors, winget_warnings = _check_winget_packages(
-            texts["winget-packages.json"], texts.get("restore-commands.ps1", "")
+            texts["winget-packages.json"], texts.get("restore-commands.ps1", ""), target.is_file()
         )
         errors.extend(winget_errors)
         warnings.extend(winget_warnings)

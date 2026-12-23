@@ -73,7 +73,9 @@ class ScriptAction:
 def ps_quote(value: object) -> str:
     """Return value as a single-quoted PowerShell literal."""
     text = re.sub(f"([{_SINGLE_QUOTES}])", r"\1\1", str(value))
-    return f"'{text}'"
+    # As a bare argument even a quoted --% makes PowerShell read the rest of
+    # the line as plain text, closing quotes included. Parentheses stop that.
+    return "('--%')" if text == "--%" else f"'{text}'"
 
 
 def single_line(value: object) -> str:
@@ -152,15 +154,16 @@ def is_winget_package_id(value: str) -> bool:
     )
 
 
+def winget_id_source(value: str) -> str:
+    """Return the winget source an ID belongs to: winget, msstore, or ''."""
+    if is_winget_package_id(value):
+        return "winget"
+    return "msstore" if _WINGET_STORE_ID.fullmatch(value or "") else ""
+
+
 def winget_source(app: Application) -> str:
     """Return the winget source that can install a row: winget, msstore, or ''."""
-    if app.app_type in _NOT_A_PACKAGE:
-        return ""
-    if is_winget_package_id(app.winget_id):
-        return "winget"
-    if _WINGET_STORE_ID.fullmatch(app.winget_id or ""):
-        return "msstore"
-    return ""
+    return "" if app.app_type in _NOT_A_PACKAGE else winget_id_source(app.winget_id)
 
 
 def restore_method(app: Application) -> str:
@@ -253,8 +256,16 @@ def _startup_removal(app: Application) -> ScriptAction:
     )
 
 
-def removal_action(app: Application) -> Optional[ScriptAction]:
-    """Return the removal or disable entry for a row, or None if it has neither."""
+def removal_blocked(app: Application) -> bool:
+    """Return True for a program whose registry entry says Windows can't remove it."""
+    return bool(app.uninstall_registry_key) and not app.uninstall_command
+
+
+def removal_action(app: Application, blocked: bool = False) -> Optional[ScriptAction]:
+    """Return the removal or disable entry for a row, or None if it has neither.
+
+    Pass blocked for a redacted copy, which no longer shows removal_blocked.
+    """
     app_type = app.app_type
     recorded = app.uninstall_command
 
@@ -290,12 +301,15 @@ def removal_action(app: Application) -> Optional[ScriptAction]:
     if app_type == "Python Package":
         if not _PIP_NAME.fullmatch(app.name):
             return _review(app, "the package name can't be used safely")
-        return ScriptAction(f"py -m pip uninstall -y {ps_quote(app.name)}", package_manager=True)
+        return ScriptAction(
+            f"py -m pip uninstall -y {ps_quote(app.name)}", package_manager=True, per_user=True
+        )
 
-    if app.uninstall_registry_key and not recorded:
+    if blocked or removal_blocked(app):
         # winget needs the same recorded command, so it can't remove these either.
         return _review(app, "Windows lists no way to remove this program")
-    per_user = app.architecture == "User"
+    # winget's own rows don't say whose they are.
+    per_user = app.architecture == "User" or app_type == "Winget"
     winget_id = _winget_id_literal(app)
     if winget_id:
         return ScriptAction(
@@ -385,7 +399,7 @@ function Invoke-Step {
     }
     $reason = ''
     if ($PackageManager -and -not $AllowPackageManagers) { $reason = 'needs -AllowPackageManagers' }
-    elseif ($PerUser -and $otherAccount) { $reason = 'belongs to the signed-in account, so run it from there' }
+    elseif ($PerUser -and $otherAccount) { $reason = 'may belong to the signed-in account, so run it from there' }
     if ($reason) {
         Write-Host "[skipped] ${Label} ($reason): $command" -ForegroundColor Yellow
         $script:skipped++

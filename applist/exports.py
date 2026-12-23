@@ -25,6 +25,7 @@ from .commands import (
     build_script,
     install_action,
     removal_action,
+    removal_blocked,
     restore_method,
     winget_source,
 )
@@ -369,9 +370,10 @@ _WINGET_SOURCE_DETAILS = {
 _WINGET_VERSION = re.compile(r"[A-Za-z0-9][A-Za-z0-9 .+_~()-]*")
 
 
-def count_without_winget_package(apps: List[Application]) -> int:
+def count_without_winget_package(apps: List[Application], redacted: bool = False) -> int:
     """Return how many rows a winget import file leaves out."""
-    return sum(1 for app in apps if not winget_source(app))
+    # Redacting a name can break the package ID that holds it.
+    return sum(1 for app in _prepare_export_apps(apps, redacted) if not winget_source(app))
 
 
 def write_winget_export(
@@ -497,10 +499,12 @@ def write_removal_script_export(apps: List[Application], filepath: str, *, redac
     Returns how many entries the script can run. The rest are comments for a
     person to review.
     """
+    # Redaction takes out the registry key that says a program can't be removed.
+    blocked = [removal_blocked(app) for app in apps]
     apps = _prepare_export_apps(apps, redacted)
     grouped: Dict[str, List[Tuple[str, ScriptAction]]] = {}
-    for app in sorted(apps, key=lambda a: (a.app_type, a.name.lower())):
-        action = removal_action(app)
+    for app, is_blocked in sorted(zip(apps, blocked), key=lambda row: (row[0].app_type, row[0].name.lower())):
+        action = removal_action(app, is_blocked)
         if action:
             grouped.setdefault(app.app_type, []).append((app.name, action))
     if not grouped:
