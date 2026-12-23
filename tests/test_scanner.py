@@ -2,8 +2,10 @@ import json
 import hashlib
 import io
 import os
+import platform
 import shutil
 import struct
+import sys
 import tempfile
 import unittest
 from datetime import datetime
@@ -12,6 +14,7 @@ from unittest import mock
 
 import applist.scanner as scanner_module
 from applist import winget
+from applist.fileinfo import read_version_info
 from applist.models import Application, ScanDiagnostic, ScanResult
 from applist.scanner import ApplicationScanner, keep_known_winget_ids
 
@@ -160,7 +163,7 @@ class ScannerTests(unittest.TestCase):
                     mock.patch("sys.stderr", io.StringIO()):
                 scanner.scan_all()
 
-        self.assertEqual({app.name for app in scanner.applications}, {"[Folder] Alpha", "[Folder] Beta"})
+        self.assertEqual({app.name for app in scanner.applications}, {"Alpha", "Beta"})
         self.assertEqual(len(starts), 18)
         for status, stage in zip(statuses, range(1, 19), strict=False):
             self.assertTrue(status.startswith(f"Phase {stage}/18: "), statuses)
@@ -237,6 +240,154 @@ class ScannerTests(unittest.TestCase):
                 apps = scanner.scan_program_files()
 
         self.assertEqual(apps, [])
+
+    def scan_folders(self, root, programs, sources=("program_files", "portable"), rows=()):
+        """Scan root/Program Files and root/home/Tools against these registered programs."""
+        fake_winreg = FakeWinreg({r"SOFTWARE\TestApps": programs})
+        scanner = ApplicationScanner()
+        scanner.applications = list(rows)
+        folders = {
+            "ProgramFiles": str(root / "Program Files"), "ProgramFiles(x86)": str(root / "Program Files"),
+            "LOCALAPPDATA": str(root / "home" / "local"), "USERPROFILE": str(root / "home"), "HOMEDRIVE": "Z:",
+        }
+        with mock.patch.dict("os.environ", folders), \
+                mock.patch.object(scanner_module, "winreg", fake_winreg), \
+                mock.patch.object(scanner_module, "REGISTRY_PATHS", [
+                    (fake_winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\TestApps", "HKLM64"),
+                ]):
+            for source in sources:
+                scanner.applications += getattr(scanner, {
+                    "program_files": "scan_program_files", "portable": "scan_portable_apps",
+                }[source])()
+        return scanner.applications[len(rows):]
+
+    @staticmethod
+    def add_program(root, *parts):
+        path = root.joinpath(*parts)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"MZ")
+        return str(path)
+
+    def test_folders_of_registered_programs_are_not_listed_again(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            files = root / "Program Files"
+            self.add_program(files, "Located", "located.exe")
+            icon = self.add_program(files, "Iconic", "bin", "iconic.exe")
+            self.add_program(files, "Iconic", "start.exe")
+            uninstaller = self.add_program(files, "Removable", "remove.exe")
+            hidden = self.add_program(files, "Hidden", "hidden.exe")
+            self.add_program(files, "Orphan", "orphan.exe")
+            self.add_program(files, "Orphan Two", "two.exe")
+            programs = {
+                "located": {"DisplayName": "One", "InstallLocation": f'"{files / "LOCATED"}\\"'},
+                "iconic": {"DisplayName": "Two", "DisplayIcon": f'"{icon}",-101'},
+                "removable": {"DisplayName": "Three", "UninstallString": f'"{uninstaller}" /S _?={files}'},
+                # A folder above the program's own says nothing about its neighbors.
+                "careless": {"DisplayName": "Four", "InstallLocation": str(files)},
+                # Windows shows no row for this one, so its folder has to stay.
+                "hidden": {"DisplayName": "Five", "SystemComponent": "1", "DisplayIcon": hidden},
+                # "Orphan" is not the owner of "Orphan Two", nor the other way round.
+                "two": {"DisplayName": "Six", "InstallLocation": str(files / "Orphan Two")},
+            }
+
+            apps = self.scan_folders(root, programs)
+
+        self.assertEqual([(app.name, app.app_type) for app in apps], [
+            ("Hidden", "Desktop (Unregistered)"), ("Orphan", "Desktop (Unregistered)"),
+        ])
+
+    def test_a_folder_is_listed_by_one_folder_scan_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            # Both scans look here.
+            self.add_program(root, "home", "local", "Programs", "Shared", "shared.exe")
+            self.add_program(root, "home", "local", "Programs", "Packaged", "packaged.exe")
+            self.add_program(root, "home", "Tools", "Kept", "kept.exe")
+            self.add_program(root, "home", "Tools", "Scooped", "scooped.exe")
+            tools = root / "home" / "Tools"
+            rows = [
+                Application(name="A", source="Scoop", install_location=str(tools / "Scooped" / "current")),
+                # What starts with Windows says nothing about how the program got here.
+                Application(name="B", source="Startup Folder", executable_path=str(tools / "Kept" / "kept.exe")),
+            ]
+            packaged = {"p": {"DisplayName": "P", "DisplayIcon": str(
+                root / "home" / "local" / "Programs" / "Packaged" / "packaged.exe")}}
+
+            both = self.scan_folders(root, packaged, rows=rows)
+            alone = self.scan_folders(root, packaged, sources=("portable",), rows=rows)
+
+        self.assertEqual([(app.name, app.source) for app in both], [
+            ("Shared", "Program Files Scan"), ("Kept", "Portable"),
+        ])
+        self.assertEqual([(app.name, app.source) for app in alone], [("Shared", "Portable"), ("Kept", "Portable")])
+
+    def test_a_leftover_folder_is_named_after_its_main_program(self):
+        def describe(path):
+            return {
+                "suite.exe": {"ProductName": "Contoso Suite", "ProductVersion": "2, 1, 0, 0",
+                              "CompanyName": "Contoso"},
+                "old.exe": {"FileDescription": "Contoso Old", "FileVersion": "3.0.1+build.5 (release)"},
+                "wab.exe": {"ProductName": "Microsoft\xae Windows\xae Operating System", "ProductVersion": "10.0"},
+                "unins000.exe": {"ProductName": "Setup"}, "vcredist_x64.exe": {"ProductName": "Runtime"},
+            }.get(Path(path).name, {})
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            files = root / "Program Files"
+            for parts in (("CS2", "suite.exe"), ("CS2", "unins000.exe"), ("Old", "old.exe"), ("Mail", "wab.exe"),
+                          ("Bare", "bare.exe"), ("Deep", "unins000.exe"), ("Deep", "vcredist_x64.exe"),
+                          ("Deep", "bin", "deep.exe")):
+                self.add_program(files, *parts)
+            (files / "CS2" / "unins000.exe").write_bytes(b"MZ" * 600_000)
+
+            with mock.patch.object(scanner_module, "read_version_info", side_effect=describe):
+                apps = self.scan_folders(root, {})
+
+        self.assertEqual({app.name: (app.version, app.publisher, Path(app.executable_path).name) for app in apps}, {
+            "Contoso Suite": ("2.1.0.0", "Contoso", "suite.exe"),
+            "Contoso Old": ("3.0.1", "", "old.exe"),
+            "Mail": ("10.0", "", "wab.exe"),
+            "Bare": ("", "", "bare.exe"),
+            "Deep": ("", "", "deep.exe"),
+        })
+
+    def test_a_program_that_registers_no_folder_is_matched_by_name_and_version(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            for name in ("njs", "njs-old", "plaintool"):
+                self.add_program(root, "Program Files", name, f"{name}.exe")
+            details = {
+                "njs.exe": {"ProductName": "Contoso.js", "ProductVersion": "24.1.0.0"},
+                "njs-old.exe": {"ProductName": "Contoso.js", "ProductVersion": "22.0.0"},
+            }
+            programs = {
+                "{1}": {"DisplayName": "Contoso.js", "DisplayVersion": "24.1.0"},
+                "{2}": {"DisplayName": "PlainTool", "DisplayVersion": "5.0"},
+            }
+            with mock.patch.object(
+                scanner_module, "read_version_info", side_effect=lambda path: details.get(Path(path).name, {}),
+            ):
+                apps = self.scan_folders(root, programs)
+
+        self.assertEqual([(app.name, app.version) for app in apps], [("Contoso.js", "22.0.0")])
+
+    def test_the_main_program_is_the_same_on_every_scan(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            names = [f"tool-{letter}.exe" for letter in "abcdefgh"]
+            for name in names:
+                (Path(tmp) / name).write_bytes(b"MZ")
+            picked = ApplicationScanner()._find_primary_executable(Application(name="Tool", install_location=tmp))
+
+        self.assertEqual(Path(picked).name, "tool-h.exe")
+
+    def test_version_details_come_from_the_program_file(self):
+        info = read_version_info(sys.executable)
+        self.assertEqual(info["CompanyName"], "Python Software Foundation")
+        self.assertEqual(info["ProductName"], "Python")
+        self.assertEqual(info["ProductVersion"], platform.python_version())
+        self.assertEqual(read_version_info(__file__), {})
+        self.assertEqual(read_version_info(str(Path(__file__).with_name("gone.exe"))), {})
 
     def test_parse_winget_table(self):
         output = "\n".join(

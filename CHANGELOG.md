@@ -14,6 +14,7 @@ All notable changes to AppList will be documented in this file.
 - `--validate-bundle` finds files that were changed, added or lost since the bundle was made, and restore files that don't match the inventory. It also refuses zips with links, duplicates, oversized files or names that could land outside the folder. Older bundles still pass, with a warning that they carry no checksums.
 
 ### Changed
+- A leftover folder takes its name, version and publisher from the program inside it, so `nodejs` reads "Node.js 24.22.3". The "[Folder]" prefix is gone, since the Type column already says it.
 - Comparison reports and scan diagnostics open in a panel in the window, where you can copy or save them.
 - A comparison says when either scan stopped early or a source failed on one side. Apps from that source look added or removed even if nothing changed.
 - A winget package is matched to a program by where it's installed, not by what it's called. When only the name fits, the Winget ID column says "(name match)", and the install and removal scripts leave that program for you to check. The JSON schema is now 1.4.
@@ -24,6 +25,9 @@ All notable changes to AppList will be documented in this file.
 - The PowerShell install script gets the newest version of each winget package. Add `--exact-versions` for the versions you had.
 
 ### Fixed
+- Programs you installed normally no longer show up a second time as "Desktop (Unregistered)" or "Portable". AppList now checks each folder against the install location, icon and uninstaller that every installed program registers. Packages that register no folder at all are matched by name and version.
+- A folder inside `AppData\Local\Programs` is listed once instead of by both folder scans.
+- AppList picks the same main program for a folder on every scan, and never the uninstaller or a bundled Visual C++ runtime.
 - Updating an MSI program shows as a version change in a comparison. It used to show as one app removed and another added.
 - A redacted comparison also cleans the names in its version changes.
 - Save Baseline and Compare with Baseline use every scanned app. With a search or filter on, they used to save only the rows you could see, and the next comparison listed the rest as added.

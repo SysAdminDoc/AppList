@@ -21,7 +21,7 @@ A Windows application inventory tool for scanning, cataloging, comparing, and ex
 ### Comprehensive Scanning
 - Registry uninstall keys from HKLM 64-bit, HKLM 32-bit, and HKCU
 - Microsoft Store / AppX packages via PowerShell
-- Program Files discovery for unregistered desktop apps
+- Program Files folders that no installed program owns, named after the program inside
 - Chocolatey, Scoop, and Python pip package inventories
 - Winget package IDs, updates and pins, matched to each program by its uninstall key or Store package rather than its name
 - Last-used date enrichment from UserAssist and Windows Prefetch evidence when accessible
@@ -33,7 +33,7 @@ A Windows application inventory tool for scanning, cataloging, comparing, and ex
 - Windows services inventory (with a safe disable command per service)
 - Scheduled-task inventory (non-Microsoft, non-disabled tasks)
 - AppX provisioned-package scan — the system-wide debloat surface that reinstalls for new users (needs admin)
-- Portable-app detection across user-local tools directories
+- Portable apps in your own tools folders, leaving out anything an installed program already owns
 - Driver inventory via pnputil
 - Windows optional feature inventory
 - WSL distribution inventory

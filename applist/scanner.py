@@ -17,6 +17,7 @@ from time import monotonic
 from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
 from . import winget
+from .fileinfo import read_version_info
 from .models import Application, ScanDiagnostic, ScanResult
 from .commands import ps_quote, system_path, winget_id_source, winget_source
 from .constants import (
@@ -53,6 +54,7 @@ COMMAND_STDOUT_LIMIT = 8 * 1024 * 1024
 COMMAND_STDERR_LIMIT = 64 * 1024
 COMMAND_POLL_SECONDS = 0.05
 _GUID = re.compile(r"\{[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\}", re.IGNORECASE)
+_PROGRAM_PATH = re.compile(r'[a-z]:\\[^":<>|*?]+?\.(?:exe|dll|cmd|bat|msi|ps1|vbs|js)\b', re.IGNORECASE)
 _COLOR_CODES = re.compile(r"\x1b\[[0-9;]*m")  # PowerShell 7 colors its errors
 
 
@@ -495,8 +497,9 @@ class ApplicationScanner:
         return apps
 
     def scan_portable_apps(self) -> List[Application]:
-        """Scan common portable-app directories for standalone executables."""
+        """Scan common portable-app directories for programs that belong to nothing installed."""
         apps: List[Application] = []
+        owned, _programs = self._installed_claims()
 
         candidates = []
         localappdata = os.environ.get("LOCALAPPDATA", "")
@@ -524,20 +527,9 @@ class ApplicationScanner:
                 entry_path = os.path.join(base_dir, entry)
                 if not os.path.isdir(entry_path):
                     continue
-                norm = self._normalize_name(entry)
-                if norm in self.seen_apps:
+                if self._is_owned(entry_path, owned) or not self._list_executables(entry_path):
                     continue
-                exes = self._list_executables(entry_path)
-                if not exes:
-                    continue
-                self.seen_apps.add(norm)
-                apps.append(Application(
-                    name=entry,
-                    install_location=entry_path,
-                    executable_path=exes[0] if exes else "",
-                    source="Portable",
-                    app_type="Portable",
-                ))
+                apps.append(self._describe_folder(entry_path, source="Portable", app_type="Portable"))
 
         return apps
 
@@ -1204,13 +1196,18 @@ class ApplicationScanner:
         if not os.path.isdir(expanded):
             return []
 
+        def is_program(entry) -> bool:
+            # Uninstallers and bundled runtimes say nothing about the program beside them.
+            name = entry.name.lower()
+            return name.endswith(".exe") and not name.startswith(("unins", "vcredist", "vc_redist")) and entry.is_file()
+
         executables: List[str] = []
         child_dirs: List[str] = []
         try:
             with os.scandir(expanded) as entries:
                 for entry in entries:
                     try:
-                        if entry.is_file() and entry.name.lower().endswith(".exe"):
+                        if is_program(entry):
                             executables.append(entry.path)
                         elif entry.is_dir():
                             child_dirs.append(entry.path)
@@ -1226,7 +1223,7 @@ class ApplicationScanner:
             try:
                 with os.scandir(child_dir) as entries:
                     for entry in entries:
-                        if entry.is_file() and entry.name.lower().endswith(".exe"):
+                        if is_program(entry):
                             executables.append(entry.path)
             except (OSError, PermissionError):
                 continue
@@ -1263,8 +1260,15 @@ class ApplicationScanner:
         candidates.extend(self._list_executables(app.install_location))
         if not candidates:
             return ""
-        deduped = sorted(set(candidates), key=lambda path: self._score_executable_candidate(app, path), reverse=True)
-        return deduped[0] if deduped else ""
+
+        def rank(path: str):
+            try:
+                size = os.path.getsize(path)
+            except OSError:
+                size = 0
+            return self._score_executable_candidate(app, path), size, path  # never a tie
+
+        return max(candidates, key=rank)
 
     def _apply_virustotal_hashes(self):
         """Hash primary executables and attach VirusTotal report URLs."""
@@ -1374,85 +1378,129 @@ class ApplicationScanner:
         """Scan Windows Registry for installed applications."""
         apps = []
         upgrade_codes = self._read_upgrade_codes()
-        total_paths = len(REGISTRY_PATHS)
 
-        for idx, (hive, path, source_name) in enumerate(REGISTRY_PATHS):
+        for hive, path, source_name, subkey_name, subkey in self._uninstall_entries():
+            self._update_progress(REGISTRY_PATHS.index((hive, path, source_name)) / len(REGISTRY_PATHS))
+
+            # Skip updates
+            if self._get_registry_value(subkey, "ParentDisplayName"):
+                continue
+
+            # Deduplicate
+            name = self._get_registry_value(subkey, "DisplayName")
+            norm_name = self._normalize_name(name)
+            if norm_name in self.seen_apps:
+                continue
+            self.seen_apps.add(norm_name)
+
+            # Get size
+            size_kb = 0
+            try:
+                size_kb = int(self._get_registry_value(subkey, "EstimatedSize", "0"))
+            except ValueError:
+                pass
+
+            arch = "64-bit" if "WOW6432Node" not in path else "32-bit"
+            apps.append(Application(
+                name=name,
+                publisher=self._get_registry_value(subkey, "Publisher"),
+                version=self._get_registry_value(subkey, "DisplayVersion"),
+                install_date=self._parse_install_date(self._get_registry_value(subkey, "InstallDate")),
+                install_location=self._get_registry_value(subkey, "InstallLocation"),
+                uninstall_registry_key=self._registry_key_name(hive, path, subkey_name),
+                uninstall_command=self._uninstall_command(subkey),
+                upgrade_code=upgrade_codes.get(subkey_name.upper(), ""),
+                estimated_size=self._format_size(size_kb),
+                source=source_name,
+                architecture="User" if source_name == "HKCU" else arch,
+                app_type="Desktop",
+            ))
+
+        return apps
+
+    def _uninstall_entries(self):
+        """Yield every program Windows lists, as (hive, path, source, key name, open key)."""
+        for hive, path, source_name in REGISTRY_PATHS:
             if self._cancelled:
                 break
-
-            self._update_progress(idx / total_paths)
-
+            access = winreg.KEY_READ
+            if "WOW6432Node" not in path and hive == winreg.HKEY_LOCAL_MACHINE:
+                access |= winreg.KEY_WOW64_64KEY
             try:
-                arch = "64-bit" if "WOW6432Node" not in path else "32-bit"
-                if source_name == "HKCU":
-                    arch = "User"
-
-                access_flag = winreg.KEY_READ
-                if "WOW6432Node" not in path and hive == winreg.HKEY_LOCAL_MACHINE:
-                    access_flag |= winreg.KEY_WOW64_64KEY
-
-                with winreg.OpenKey(hive, path, 0, access_flag) as key:
-                    subkey_count = winreg.QueryInfoKey(key)[0]
-
-                    for i in range(subkey_count):
+                with winreg.OpenKey(hive, path, 0, access) as key:
+                    for i in range(winreg.QueryInfoKey(key)[0]):
                         if self._cancelled:
                             break
                         try:
                             subkey_name = winreg.EnumKey(key, i)
-                            with winreg.OpenKey(key, subkey_name, 0, access_flag) as subkey:
-                                name = self._get_registry_value(subkey, "DisplayName")
-
-                                if not name:
-                                    continue
-
-                                # Skip system components and updates
-                                system_component = self._get_registry_value(subkey, "SystemComponent")
-                                if system_component == "1":
-                                    continue
-
-                                parent_name = self._get_registry_value(subkey, "ParentDisplayName")
-                                if parent_name:
-                                    continue
-
-                                # Deduplicate
-                                norm_name = self._normalize_name(name)
-                                if norm_name in self.seen_apps:
-                                    continue
-                                self.seen_apps.add(norm_name)
-
-                                # Get size
-                                size_kb = 0
-                                try:
-                                    size_kb = int(self._get_registry_value(subkey, "EstimatedSize", "0"))
-                                except ValueError:
-                                    pass
-
-                                app = Application(
-                                    name=name,
-                                    publisher=self._get_registry_value(subkey, "Publisher"),
-                                    version=self._get_registry_value(subkey, "DisplayVersion"),
-                                    install_date=self._parse_install_date(
-                                        self._get_registry_value(subkey, "InstallDate")
-                                    ),
-                                    install_location=self._get_registry_value(subkey, "InstallLocation"),
-                                    uninstall_registry_key=self._registry_key_name(hive, path, subkey_name),
-                                    uninstall_command=self._uninstall_command(subkey),
-                                    upgrade_code=upgrade_codes.get(subkey_name.upper(), ""),
-                                    estimated_size=self._format_size(size_kb),
-                                    source=source_name,
-                                    architecture=arch,
-                                    app_type="Desktop",
-                                )
-                                apps.append(app)
-
-                        except (OSError, PermissionError):
+                            with winreg.OpenKey(key, subkey_name, 0, access) as subkey:
+                                # Windows hides system components from its own list too.
+                                if self._get_registry_value(subkey, "DisplayName") \
+                                        and self._get_registry_value(subkey, "SystemComponent") != "1":
+                                    yield hive, path, source_name, subkey_name, subkey
+                        except OSError:
                             continue
-
-            except (FileNotFoundError, OSError, PermissionError) as e:
+            except OSError as e:
                 self._log_warning(f"Registry source {source_name} could not be scanned: {e}")
-                continue
 
-        return apps
+    def _installed_claims(self) -> Tuple[List[str], set]:
+        """Return the paths that already belong to a program, and each program's name and version.
+
+        The registry is read here, so this holds when only a folder scan runs.
+        """
+        paths, programs = [], set()
+        for *_, subkey in self._uninstall_entries():
+            name = self._get_registry_value(subkey, "DisplayName")
+            version = self._get_registry_value(subkey, "DisplayVersion")
+            programs |= {self._program_key(name, ""), self._program_key(name, version)}
+            # An icon may end in ",0", which still puts it inside its folder.
+            paths += [self._get_registry_value(subkey, value) for value in ("InstallLocation", "DisplayIcon")]
+            command = os.path.expandvars(self._get_registry_value(subkey, "UninstallString"))
+            paths += _PROGRAM_PATH.findall(command)
+        owners = set().union(*(
+            ROW_SOURCES[source]
+            for source in ("registry", "store", "chocolatey", "scoop", "program_files", "portable")
+        ))
+        for app in self.applications:
+            if app.source in owners:
+                paths += [app.install_location, app.executable_path]
+
+        owned = []
+        for path in paths:
+            path = os.path.expandvars(path.strip().strip('"'))
+            if not os.path.isabs(path):
+                continue
+            # Old installers record short names such as C:\\PROGRA~1.
+            path = os.path.realpath(path) if "~" in path else path
+            owned.append(os.path.normcase(os.path.normpath(path)))
+        return owned, programs
+
+    @staticmethod
+    def _plain_version(version: str) -> str:
+        """Return the number in a program file's version, which may read '1, 2, 0, 1' or '1.2+build'."""
+        return re.split(r"[\s+]", re.sub(r"\s*,\s*", ".", version.strip()))[0]
+
+    def _program_key(self, name: str, version: str) -> Tuple[str, str]:
+        return self._normalize_name(name), re.sub(r"(?<=\d)(\.0)+$", "", self._plain_version(version))
+
+    @staticmethod
+    def _is_owned(folder: str, owned: List[str]) -> bool:
+        folder = os.path.normcase(os.path.normpath(folder))
+        return any(path == folder or path.startswith(folder + os.sep) for path in owned)
+
+    def _describe_folder(self, folder: str, **fields) -> Application:
+        """Return a row for a folder no installed program owns, named after its main program."""
+        app = Application(name=os.path.basename(folder), install_location=folder, **fields)
+        app.executable_path = self._find_primary_executable(app)
+        if app.executable_path:
+            info = read_version_info(app.executable_path)
+            product = info.get("ProductName") or info.get("FileDescription", "")
+            # Windows' own programs all give Windows as their product.
+            if product and not re.search(r"Windows.*Operating System", product):
+                app.name = product
+            app.version = self._plain_version(info.get("ProductVersion") or info.get("FileVersion", ""))
+            app.publisher = info.get("CompanyName", "")
+        return app
 
     @staticmethod
     def _is_store_framework(package_name: str) -> bool:
@@ -1525,8 +1573,9 @@ class ApplicationScanner:
         return apps
 
     def scan_program_files(self) -> List[Application]:
-        """Scan Program Files directories for additional applications."""
+        """List Program Files folders that hold a program but belong to nothing installed."""
         apps = []
+        owned, programs = self._installed_claims()
 
         program_dirs = [
             os.environ.get("ProgramFiles", r"C:\Program Files"),
@@ -1536,7 +1585,7 @@ class ApplicationScanner:
 
         total_dirs = len(program_dirs)
 
-        for dir_idx, program_dir in enumerate(program_dirs):
+        for dir_idx, program_dir in enumerate(dict.fromkeys(program_dirs)):
             if self._cancelled:
                 break
             if not os.path.exists(program_dir):
@@ -1562,39 +1611,28 @@ class ApplicationScanner:
                     if subdir.lower() in skip_folders:
                         continue
 
-                    norm_name = self._normalize_name(subdir)
-                    if norm_name in self.seen_apps:
+                    if self._normalize_name(subdir) in self.seen_apps or self._is_owned(full_path, owned):
                         continue
 
                     # Check if folder contains executables
-                    has_exe = False
-                    exe_path = ""
                     try:
-                        for item in os.listdir(full_path):
-                            if item.lower().endswith('.exe'):
-                                has_exe = True
-                                exe_path = os.path.join(full_path, item)
-                                break
+                        if not any(item.lower().endswith(".exe") for item in os.listdir(full_path)):
+                            continue
                     except PermissionError:
                         continue
-
-                    if not has_exe:
-                        continue
-
-                    self.seen_apps.add(norm_name)
 
                     # Determine architecture from path
                     arch = "32-bit" if "x86" in program_dir.lower() else "64-bit"
 
-                    app = Application(
-                        name=f"[Folder] {subdir}",
-                        install_location=full_path,
-                        executable_path=exe_path,
+                    app = self._describe_folder(
+                        full_path,
                         source="Program Files Scan",
                         architecture=arch,
                         app_type="Desktop (Unregistered)",
                     )
-                    apps.append(app)
+                    # Many MSI packages register no folder at all, only a name and a version.
+                    if not {self._program_key(name, app.version) for name in (subdir, app.name)} & programs:
+                        apps.append(app)
 
             except (PermissionError, OSError):
                 continue
