@@ -140,6 +140,7 @@ class Application:
     version: str = ""
     install_date: str = ""
     last_used_date: str = ""
+    last_used_source: str = ""  # the Windows record last_used_date comes from: "UserAssist" or "Prefetch"
     install_location: str = ""
     executable_path: str = ""
     uninstall_registry_key: str = ""
@@ -187,6 +188,11 @@ class Application:
         )
 
     @property
+    def last_used(self) -> str:
+        """The last-used date with the record it comes from."""
+        return f"{self.last_used_date} ({self.last_used_source})" if self.last_used_source else self.last_used_date
+
+    @property
     def location(self) -> str:
         """Where a row can be found: its own folder, or where Windows keeps its entry."""
         return self.install_location or self.entry_path
@@ -222,5 +228,6 @@ class Application:
             self.package_family,
             self.signature_kind,
             self.entry_path,
+            self.last_used_source,
             self.startup_impact,
         ]

@@ -1,13 +1,29 @@
-"""Read the name, version and publisher a program file carries."""
+"""Ask Windows what a program file says about itself and where its own folders are."""
 
 import ctypes
 import struct
+import uuid
 from ctypes import wintypes
 from typing import Dict
 
 from .commands import system_path
 
 _NAMES = ("ProductName", "FileDescription", "CompanyName", "ProductVersion", "FileVersion")
+
+
+def known_folder(folder_id: str) -> str:
+    """Return the path of a Windows folder such as "{6D809377-6AF0-444B-8957-A3773F02200E}", or ''."""
+    try:
+        guid = uuid.UUID(folder_id).bytes_le
+        shell, ole = (ctypes.WinDLL(system_path(name)) for name in ("shell32.dll", "ole32.dll"))
+    except (AttributeError, OSError, ValueError):
+        return ""
+    path = ctypes.c_wchar_p()
+    failed = shell.SHGetKnownFolderPath(guid, 0, None, ctypes.byref(path))
+    try:
+        return "" if failed else path.value or ""
+    finally:
+        ole.CoTaskMemFree(path)
 
 
 def read_version_info(path: str) -> Dict[str, str]:

@@ -24,7 +24,7 @@ A Windows application inventory tool for scanning, cataloging, comparing, and ex
 - Program Files folders that no installed program owns, named after the program inside
 - Chocolatey, Scoop, and Python pip package inventories
 - Winget package IDs, updates and pins, matched to each program by its uninstall key or Store package rather than its name
-- Last-used date enrichment from UserAssist and Windows Prefetch evidence when accessible
+- Last-used dates from UserAssist and Windows Prefetch, each marked with the one it came from
 - SHA-256 hashing of discovered executables with cached VirusTotal report links
 - Per-source scan diagnostics for skipped, warning, and failed inventory phases
 - Centralized command execution with cancellation, timeouts, encoding fallbacks, bounded stderr, and accurate scan-stage progress
@@ -227,7 +227,8 @@ Many programs record their own uninstall command. Another program could have cha
 - Modular package layout with scanner, export, CLI, model, constants, and GUI modules
 - Runs with elevated privileges for complete registry access
 - Filters system components, Windows updates, framework packages, and duplicate entries
-- Parses UserAssist, Prefetch, and AppCompatCache activity on a best-effort basis for last-used timestamps
+- Reads UserAssist (what you started from the desktop, taskbar or Start menu) and, with administrator rights, Prefetch for last-used dates. A launch only counts when it can belong to one app
+- An empty last-used date means Windows has no record that fits the app. It doesn't mean nobody uses it. Services, background programs and anything another program starts often have no date
 - Caches executable SHA-256 hashes in `%APPDATA%\AppList\wingetlist-sha-cache.json`
 - Reads packages from `winget list --details`, whatever language Windows is set to. A winget older than 1.28.190 can't say where a program is installed, so AppList asks the `Microsoft.WinGet.Client` module or the plain list, and every match is then a name match
 - JSON, TXT, Markdown, CSV, and HTML exports include package-manager consistency status

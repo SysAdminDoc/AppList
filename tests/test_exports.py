@@ -944,6 +944,22 @@ class ExportTests(unittest.TestCase):
         self.assertEqual(rows[0][-1], "Startup Impact")
         self.assertEqual(rows[1][-1], "High")
 
+    def test_every_report_says_where_a_last_used_date_comes_from(self):
+        app = Application(name="Notes", last_used_date="2026-06-27 14:30:05", last_used_source="Prefetch")
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "report"
+            for write in (write_txt_export, write_markdown_export, write_html_export):
+                with self.subTest(write.__name__):
+                    write([app], str(path))
+                    self.assertIn("2026-06-27 14:30:05 (Prefetch)", path.read_text(encoding="utf-8"))
+            write_csv_export([app], str(path))
+            with open(path, newline="", encoding="utf-8-sig") as f:
+                row = next(csv.DictReader(f))
+            write_json_export([app], str(path))
+            record = json.loads(path.read_text(encoding="utf-8"))["applications"][0]
+        self.assertEqual((row["Last Used"], row["Last Used Source"]), ("2026-06-27 14:30:05", "Prefetch"))
+        self.assertEqual((record["last_used_date"], record["last_used_source"]), ("2026-06-27 14:30:05", "Prefetch"))
+
     def test_store_package_details_reach_the_csv_and_text_reports(self):
         app = Application(name="Notes", app_type="Store App", package_family="Contoso.Notes_abc", signature_kind="Store")
         with tempfile.TemporaryDirectory() as tmp:

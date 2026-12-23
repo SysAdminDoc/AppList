@@ -12,15 +12,15 @@ import sys
 import threading
 import winreg
 from collections import Counter
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from time import monotonic
 from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
 from . import winget
-from .fileinfo import read_version_info
+from .fileinfo import known_folder, read_version_info
 from .models import Application, ScanDiagnostic, ScanResult
-from .commands import appx_family_name, ps_quote, system_path, winget_id_source, winget_source
+from .commands import NOT_A_PACKAGE, appx_family_name, ps_quote, system_path, winget_id_source, winget_source
 from .services import read_service_states, resolve_text
 from .constants import (
     REGISTRY_PATHS,
@@ -45,6 +45,11 @@ except ImportError:
 
 
 FILETIME_EPOCH = datetime(1601, 1, 1)
+# Uninstallers and runtime installers, which sit beside a program without being it.
+_SETUP_PROGRAMS = ("unins", "vcredist", "vc_redist")
+# What Windows calls a Store app it started: package family name, then the app's own ID.
+_STORE_APP_ID = re.compile(r"[^\\/!]+_[0-9a-z]{13}![^\\/]+", re.IGNORECASE)
+_PREFETCH_NAME_LENGTH = 29  # Prefetch cuts longer program names short
 USERASSIST_ROOT = r"Software\Microsoft\Windows\CurrentVersion\Explorer\UserAssist"
 HASH_CACHE_FILENAME = "wingetlist-sha-cache.json"
 HASH_SKIP_EXECUTABLE_PARTS = (
@@ -948,24 +953,20 @@ class ApplicationScanner:
             return candidate
         return candidate if self._timestamp_key(candidate) > self._timestamp_key(current) else current
 
-    def _extract_userassist_timestamp(self, payload: bytes) -> str:
-        """Read the last-run FILETIME from UserAssist binary payloads."""
-        if not isinstance(payload, (bytes, bytearray)):
+    @staticmethod
+    def _local_time(utc: str) -> str:
+        """Turn the UTC time Windows records into the time on this PC's clock."""
+        try:
+            moment = datetime.strptime(utc, "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
+            return moment.astimezone().strftime("%Y-%m-%d %H:%M:%S")
+        except (OSError, OverflowError, ValueError):
             return ""
-        for offset in (60, 8):
-            if len(payload) < offset + 8:
-                continue
-            timestamp = self._filetime_to_string(struct.unpack_from("<Q", payload, offset)[0])
-            if timestamp:
-                return timestamp
-        return ""
 
-    def _strip_userassist_prefix(self, decoded_name: str) -> str:
-        value = decoded_name.strip("\x00 ")
-        for prefix in ("UEME_RUNPATH:", "UEME_RUNPIDL:", "UEME_CTLCUACOUNT:", "UEME_CTLSESSION:"):
-            if value.upper().startswith(prefix):
-                return value[len(prefix):]
-        return value
+    def _extract_userassist_timestamp(self, payload: bytes) -> str:
+        """Read the last-run time, in UTC, from the 72-byte values that have one."""
+        if not isinstance(payload, (bytes, bytearray)) or len(payload) != 72:
+            return ""
+        return self._filetime_to_string(struct.unpack_from("<Q", payload, 60)[0])
 
     def _candidate_keys(self, value: str) -> set:
         """Return normalized matching keys for an app name, path, executable, or ID."""
@@ -996,13 +997,25 @@ class ApplicationScanner:
 
         return {self._normalize_name(piece) for piece in pieces if self._normalize_name(piece)}
 
-    def _record_last_used(self, mapping: Dict[str, str], candidates: set, timestamp: str):
-        for key in candidates:
-            mapping[key] = self._newer_timestamp(mapping.get(key, ""), timestamp)
+    @staticmethod
+    def _program_path(path: str) -> str:
+        """Return a full path in the one spelling that paths are compared in, or ''."""
+        path = os.path.expandvars(path.strip().strip('"'))
+        # Old installers record short names such as C:\\PROGRA~1.
+        path = os.path.realpath(path) if "~" in path and os.path.isabs(path) else path
+        drive, rest = os.path.splitdrive(os.path.normpath(path))
+        return os.path.normcase(drive + rest) if drive and rest.startswith("\\") else ""
+
+    def _record_last_used(self, mapping: Dict[str, str], key: str, utc: str):
+        """Keep the newest time a program was started, on this PC's clock."""
+        newest = self._newer_timestamp(mapping.get(key, ""), self._local_time(utc))
+        if key and newest:
+            mapping[key] = newest
 
     def _build_userassist_last_used_map(self) -> Dict[str, str]:
-        """Build normalized app/path keys from UserAssist launch history."""
+        """Return when Explorer last started each program, by its full path or Store app ID."""
         last_used: Dict[str, str] = {}
+        folders: Dict[str, str] = {}
         try:
             with winreg.OpenKey(winreg.HKEY_CURRENT_USER, USERASSIST_ROOT, 0, winreg.KEY_READ) as root:
                 guid_count = winreg.QueryInfoKey(root)[0]
@@ -1018,12 +1031,16 @@ class ApplicationScanner:
                                     raw_name, payload, _ = winreg.EnumValue(count_key, value_index)
                                 except OSError:
                                     continue
-                                timestamp = self._extract_userassist_timestamp(payload)
-                                if not timestamp:
-                                    continue
-                                decoded_name = codecs.decode(raw_name, "rot_13")
-                                clean_name = self._strip_userassist_prefix(decoded_name)
-                                self._record_last_used(last_used, self._candidate_keys(clean_name), timestamp)
+                                name = codecs.decode(raw_name, "rot_13")
+                                folder, _, rest = name.partition("\\")
+                                if folder.startswith("{") and rest:
+                                    # Windows writes its own folders as IDs.
+                                    if folder not in folders:
+                                        folders[folder] = known_folder(folder)
+                                    name = f"{folders[folder]}\\{rest}"
+                                key = name.casefold() if _STORE_APP_ID.fullmatch(name) else self._program_path(name)
+                                if "!" in key or key.endswith(".exe"):
+                                    self._record_last_used(last_used, key, self._extract_userassist_timestamp(payload))
                     except (FileNotFoundError, OSError, PermissionError):
                         continue
         except (FileNotFoundError, OSError, PermissionError, AttributeError) as e:
@@ -1031,16 +1048,22 @@ class ApplicationScanner:
         return last_used
 
     def _build_prefetch_last_used_map(self) -> Dict[str, str]:
-        """Build normalized executable keys from Windows Prefetch files."""
+        """Return when Windows last started each program, by its file name."""
         last_used: Dict[str, str] = {}
         if Prefetch is None:
             self._log_warning("Prefetch parser is not installed; last-used Prefetch data skipped.")
             return last_used
 
-        prefetch_dir = Path(os.environ.get("WINDIR", r"C:\Windows")) / "Prefetch"
+        prefetch_dir = os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Prefetch")
         try:
-            pf_files = list(prefetch_dir.glob("*.pf"))
-        except (OSError, PermissionError) as e:
+            pf_files = [os.path.join(prefetch_dir, name) for name in os.listdir(prefetch_dir) if name.lower().endswith(".pf")]
+        except PermissionError:
+            self._log_warning(
+                "Prefetch data needs administrator rights, so last-used dates come from UserAssist alone. "
+                "UserAssist only knows programs started from the desktop, taskbar or Start menu."
+            )
+            return last_used
+        except OSError as e:
             self._log_warning(f"Prefetch last-used data could not be scanned: {e}")
             return last_used
 
@@ -1049,20 +1072,14 @@ class ApplicationScanner:
             if self._cancelled:
                 break
             try:
-                parsed = Prefetch(str(pf_path))
-                timestamp = ""
-                for raw_timestamp in getattr(parsed, "timestamps", []) or []:
-                    timestamp = self._newer_timestamp(timestamp, str(raw_timestamp))
-                if not timestamp:
-                    continue
-
+                parsed = Prefetch(pf_path)
                 executable_name = str(getattr(parsed, "executableName", "") or "")
-                fallback_name = pf_path.name.split("-")[0]
-                self._record_last_used(
-                    last_used,
-                    self._candidate_keys(executable_name) | self._candidate_keys(fallback_name),
-                    timestamp,
-                )
+                for timestamp in getattr(parsed, "timestamps", []) or []:
+                    self._record_last_used(
+                        last_used,
+                        executable_name.casefold()[:_PREFETCH_NAME_LENGTH],
+                        self._parse_datetime_string(str(timestamp)),
+                    )
             except (OSError, PermissionError, struct.error, UnicodeDecodeError, ValueError, IndexError):
                 failed += 1
 
@@ -1070,87 +1087,92 @@ class ApplicationScanner:
             self._log_warning(f"{failed} Prefetch files could not be parsed.")
         return last_used
 
-    def _build_appcompat_cache_map(self) -> Dict[str, str]:
-        """Parse AppCompatCache (ShimCache) for executable timestamps."""
-        last_used: Dict[str, str] = {}
-        try:
-            with winreg.OpenKey(
-                winreg.HKEY_LOCAL_MACHINE,
-                r"SYSTEM\CurrentControlSet\Control\Session Manager\AppCompatCache",
-                0, winreg.KEY_READ,
-            ) as key:
-                data, _ = winreg.QueryValueEx(key, "AppCompatCache")
-                if not data or len(data) < 48:
-                    return last_used
-                # Win10/11 format: 4-byte signature, 4-byte unknown, then entries
-                # Each entry: path length (4), path (UTF-16-LE), timestamp (8), data size (4), data
-                offset = 48
-                while offset < len(data) - 12:
-                    try:
-                        path_len = struct.unpack_from("<I", data, offset)[0]
-                        offset += 4
-                        if path_len <= 0 or path_len > 4096 or offset + path_len > len(data):
-                            break
-                        raw_path = data[offset:offset + path_len]
-                        try:
-                            path_str = raw_path.decode("utf-16-le").rstrip("\x00")
-                        except (UnicodeDecodeError, ValueError):
-                            break
-                        offset += path_len
-                        if offset + 8 > len(data):
-                            break
-                        ft = struct.unpack_from("<Q", data, offset)[0]
-                        offset += 8
-                        if offset + 4 > len(data):
-                            break
-                        data_size = struct.unpack_from("<I", data, offset)[0]
-                        offset += 4 + data_size
-                        if ft > 0 and path_str:
-                            timestamp = self._filetime_to_string(ft)
-                            if timestamp:
-                                exe_name = os.path.basename(path_str)
-                                self._record_last_used(last_used, self._candidate_keys(exe_name), timestamp)
-                    except struct.error:
-                        break
-        except (OSError, PermissionError):
-            pass
-        return last_used
-
-    def _application_last_used_candidates(self, app: Application) -> set:
-        candidates = set()
-        for value in (app.name, app.install_location, app.winget_id):
-            candidates.update(self._candidate_keys(value))
-
-        if app.install_location and os.path.isdir(app.install_location):
-            try:
-                for child in os.listdir(app.install_location):
-                    if child.lower().endswith(".exe"):
-                        candidates.update(self._candidate_keys(child))
-            except (OSError, PermissionError):
-                pass
-        return candidates
+    def _launch_owners(self) -> Dict[str, List[Application]]:
+        """Return which rows each program file, folder and Store family belongs to."""
+        environ = os.environ.get
+        shared = {self._program_path(path) for path in (
+            environ("ProgramFiles", ""), environ("ProgramFiles(x86)", ""), environ("CommonProgramFiles", ""),
+            environ("CommonProgramFiles(x86)", ""), environ("ProgramData", ""), environ("SystemRoot", ""), system_path(),
+            environ("USERPROFILE", ""), environ("APPDATA", ""), environ("LOCALAPPDATA", ""),
+            os.path.join(environ("LOCALAPPDATA", ""), "Programs"),
+        )}
+        icons = {
+            self._registry_key_name(hive, path, name): self._get_registry_value(subkey, "DisplayIcon")
+            for hive, path, _source, name, subkey in self._uninstall_entries()
+        }
+        owners: Dict[str, List[Application]] = {}
+        for app in self.applications:
+            if app.app_type in NOT_A_PACKAGE:
+                continue
+            folder = self._program_path(app.install_location)
+            icon = re.sub(r",\s*-?\d+\s*$", "", icons.get(app.uninstall_registry_key, ""))
+            files = {self._program_path(path) for path in (app.install_location, app.executable_path, icon)}
+            files = {path for path in files if path.endswith(".exe")}
+            keys = files | {f"{app.package_family.casefold()}!"}
+            if folder not in shared and self._is_folder_path(folder):
+                keys.add(folder)
+                # Every Adobe program registers Adobe's folder, and sits in a folder of its own name there.
+                named = os.path.join(folder, app.name)
+                if app.name == os.path.basename(app.name) and os.path.isdir(named):
+                    keys.add(self._program_path(named))
+            for key in keys - {"", "!"}:
+                owners.setdefault(key, []).append(app)
+        return owners
 
     def _apply_last_used_dates(self):
-        """Enrich collected applications with best-effort last-used timestamps."""
+        """Date each program from the launches Windows recorded.
+
+        A launch only counts when it can belong to a single row. A guess would
+        make a program look used because something else was.
+        """
         if not self.applications:
             return
-
 
         userassist_map = self._build_userassist_last_used_map()
         self._update_progress(1 / 3)
         prefetch_map = self._build_prefetch_last_used_map()
         self._update_progress(2 / 3)
-        appcompat_map = self._build_appcompat_cache_map()
-        if not userassist_map and not prefetch_map and not appcompat_map:
+        if not userassist_map and not prefetch_map:
             return
 
-        for app in self.applications:
-            last_used = ""
-            for candidate in self._application_last_used_candidates(app):
-                last_used = self._newer_timestamp(last_used, userassist_map.get(candidate, ""))
-                last_used = self._newer_timestamp(last_used, prefetch_map.get(candidate, ""))
-                last_used = self._newer_timestamp(last_used, appcompat_map.get(candidate, ""))
-            app.last_used_date = last_used
+        owners = self._launch_owners()
+        # A folder that holds other rows can be a maker's folder, so only the programs directly in it count.
+        crowded = set()
+        for place, rows in owners.items():
+            outer = os.path.dirname(place)
+            while outer not in ("", os.path.dirname(outer)):
+                if any(row not in owners.get(outer, rows) for row in rows):
+                    crowded.add(outer)
+                outer = os.path.dirname(outer)
+
+        def find_row(key: str) -> Optional[Application]:
+            if os.path.basename(key).startswith(_SETUP_PROGRAMS):
+                return None
+            place = key.partition("!")[0] + "!" if _STORE_APP_ID.fullmatch(key) else key
+            while place not in owners and os.path.dirname(place) not in ("", place):
+                place = os.path.dirname(place)
+            rows = owners.get(place, [])
+            if len(rows) != 1 or (place in crowded and os.path.dirname(key) != place):
+                return None
+            return rows[0]
+
+        def record(row: Optional[Application], timestamp: str, source: str):
+            if row and self._newer_timestamp(row.last_used_date, timestamp) != row.last_used_date:
+                row.last_used_date, row.last_used_source = timestamp, source
+
+        for key, timestamp in userassist_map.items():
+            record(find_row(key), timestamp, "UserAssist")
+
+        # Prefetch only has file names, so a name counts when every program that has it belongs to one row.
+        named_rows: Dict[str, List[Optional[Application]]] = {}
+        for place in owners if prefetch_map else ():
+            for path in [place] if place.endswith(".exe") else self._list_executables(place):
+                name = os.path.basename(path).casefold()[:_PREFETCH_NAME_LENGTH]
+                named_rows.setdefault(name, []).append(find_row(os.path.normcase(path)))
+        for name, timestamp in prefetch_map.items():
+            rows = named_rows.get(name, [None])
+            if all(row is rows[0] for row in rows):
+                record(rows[0], timestamp, "Prefetch")
 
     def _hash_cache_path(self) -> Path:
         appdata = os.environ.get("APPDATA")
@@ -1231,7 +1253,7 @@ class ApplicationScanner:
         def is_program(entry) -> bool:
             # Uninstallers and bundled runtimes say nothing about the program beside them.
             name = entry.name.lower()
-            return name.endswith(".exe") and not name.startswith(("unins", "vcredist", "vc_redist")) and entry.is_file()
+            return name.endswith(".exe") and not name.startswith(_SETUP_PROGRAMS) and entry.is_file()
 
         executables: List[str] = []
         child_dirs: List[str] = []

@@ -1,4 +1,5 @@
 import json
+import codecs
 import hashlib
 import io
 import os
@@ -950,12 +951,11 @@ class ScannerTests(unittest.TestCase):
     def test_last_used_enrichment_prefers_newest_matching_signal(self):
         scanner = ApplicationScanner()
         scanner.applications = [
-            Application(name="Alpha App", install_location=""),
-            Application(name="[Folder] BetaTool", install_location=""),
+            Application(name="Alpha App", executable_path=r"C:\Alpha\alpha.exe"),
+            Application(name="BetaTool", executable_path=r"C:\Beta\beta.exe"),
         ]
 
-        alpha_key = scanner._normalize_name("Alpha App")
-        beta_key = scanner._normalize_name("BetaTool")
+        alpha_key, beta_key = r"c:\alpha\alpha.exe", r"c:\beta\beta.exe"
         with mock.patch.object(
             scanner,
             "_build_userassist_last_used_map",
@@ -963,12 +963,178 @@ class ScannerTests(unittest.TestCase):
         ), mock.patch.object(
             scanner,
             "_build_prefetch_last_used_map",
-            return_value={alpha_key: "2026-06-27 11:00:00", beta_key: "2026-06-27 10:00:00"},
+            return_value={"alpha.exe": "2026-06-27 11:00:00", "beta.exe": "2026-06-25 10:00:00"},
         ):
             scanner._apply_last_used_dates()
 
-        self.assertEqual(scanner.applications[0].last_used_date, "2026-06-27 11:00:00")
-        self.assertEqual(scanner.applications[1].last_used_date, "2026-06-27 10:00:00")
+        self.assertEqual(
+            [app.last_used for app in scanner.applications],
+            ["2026-06-27 11:00:00 (Prefetch)", "2026-06-26 09:00:00 (UserAssist)"],
+        )
+
+    def date_rows(self, rows, userassist=(), prefetch=(), icons=None):
+        """Return the names of the rows that these launches date."""
+        scanner = ApplicationScanner()
+        scanner.applications = rows
+        entries = [
+            (scanner_module.winreg.HKEY_LOCAL_MACHINE, "Uninstall", "HKLM64", name, FakeKey("subkey", {"DisplayIcon": icon}))
+            for name, icon in (icons or {}).items()
+        ]
+        when = "2026-06-27 09:00:00"
+        with mock.patch.object(scanner, "_build_userassist_last_used_map", return_value=dict.fromkeys(userassist, when)), \
+                mock.patch.object(scanner, "_build_prefetch_last_used_map", return_value=dict.fromkeys(prefetch, when)), \
+                mock.patch.object(scanner, "_uninstall_entries", return_value=entries), \
+                mock.patch.object(scanner, "_get_registry_value", side_effect=lambda key, name: key.payload.get(name, "")):
+            scanner._apply_last_used_dates()
+        return [app.name for app in rows if app.last_used_date]
+
+    def test_a_launch_dates_only_the_program_it_started(self):
+        def store(name):
+            return Application(name=name, app_type="Store App", package_family=f"{name}_8wekyb3d8bbwe",
+                               install_location=rf"C:\Program Files\WindowsApps\{name}_1.0_x64__8wekyb3d8bbwe")
+
+        def program(name, folder="", **fields):
+            return Application(name=name, install_location=folder, **fields)
+
+        steam, tool = r"C:\Program Files (x86)\Steam", r"C:\Contoso\Tool"
+        paths = {"ProgramFiles": r"C:\Program Files", "ProgramFiles(x86)": r"C:\Program Files (x86)", "SystemRoot": r"C:\Windows"}
+        cases = {
+            "one Microsoft package of two": (
+                [store("Microsoft.Paint"), store("Microsoft.WindowsStore")], ["microsoft.paint_8wekyb3d8bbwe!app"],
+                ["Microsoft.Paint"],
+            ),
+            "a family that isn't listed": ([store("Microsoft.Paint")], ["microsoft.photos_8wekyb3d8bbwe!app"], []),
+            "a program below its folder": ([program("Tool", tool + "\\")], [r"c:\contoso\tool\bin\tool.exe"], ["Tool"]),
+            "a folder that only starts the same": ([program("Tool", tool)], [r"c:\contoso\toolbox\box.exe"], []),
+            "the inner of two folders": (
+                [program("Steam", steam), program("Game", steam + r"\steamapps\common\Game")],
+                [r"c:\program files (x86)\steam\steamapps\common\game\game.exe"], ["Game"],
+            ),
+            "another program in the maker's folder": (
+                [program("Editor", r"C:\Contoso"), program("Notes", r"C:\Contoso\Notes")], [r"c:\contoso\paint\paint.exe"], [],
+            ),
+            "a program directly in a folder that holds others": (
+                [program("Steam", steam), program("Game", steam + r"\steamapps\common\Game")],
+                [r"c:\program files (x86)\steam\steam.exe"], ["Steam"],
+            ),
+            "its own icon file below its folder": (
+                [program("Tool", tool, executable_path=tool + r"\bin\tool.exe")], [r"c:\contoso\tool\bin\helper.exe"], ["Tool"],
+            ),
+            "one folder with two programs": ([program("Office", tool), program("Notes", tool)], [r"c:\contoso\tool\word.exe"], []),
+            "its own file in a shared folder": (
+                [program("Office", tool), program("Notes", tool, executable_path=tool + r"\Notes.exe")],
+                [r"c:\contoso\tool\notes.exe"], ["Notes"],
+            ),
+            "the folder every program is in": ([program("Odd", r"C:\Program Files")], [r"c:\program files\other\other.exe"], []),
+            "an uninstaller": ([program("Tool", tool)], [r"c:\contoso\tool\unins000.exe"], []),
+            "a row that isn't a program": (
+                [program("Service", tool, app_type="Service")], [r"c:\contoso\tool\tool.exe"], [],
+            ),
+            "only a name in common": ([program("Contoso Tool"), program("tool.exe")], [r"d:\contoso tool\tool.exe"], []),
+        }
+        for case, (rows, launched, dated) in cases.items():
+            with self.subTest(case), mock.patch.dict("os.environ", paths):
+                self.assertEqual(self.date_rows(rows, launched), dated)
+
+    def test_a_program_owns_the_folder_named_after_it_in_the_makers_folder(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            maker = Path(tmp) / "Contoso"
+            for name in ("Contoso Paint 2026", "Contoso Notes", "Contoso Draw"):
+                (maker / name).mkdir(parents=True)
+            for folder, dated in (
+                ("Contoso Paint 2026", ["Contoso Paint 2026"]), ("Contoso Notes", ["Contoso Notes"]), ("Contoso Draw", []),
+            ):
+                with self.subTest(folder):
+                    rows = [Application(name=name, install_location=str(maker)) for name in ("Contoso Paint 2026", "Contoso Notes")]
+                    launched = ApplicationScanner._program_path(str(maker / folder / "program.exe"))
+                    self.assertEqual(self.date_rows(rows, [launched]), dated)
+                    (maker / folder / f"{folder}.exe").touch()
+                    rows = [Application(name=row.name, install_location=str(maker)) for row in rows]
+                    self.assertEqual(self.date_rows(rows, prefetch=[f"{folder}.exe".lower()]), dated)
+            for name in ("..", r"\\server\share"):
+                with self.subTest(name), mock.patch.object(scanner_module.os.path, "isdir", return_value=False) as looked:
+                    self.date_rows([Application(name=name, install_location=str(maker))], [r"c:\other\a.exe"])
+                    self.assertFalse([call for call in looked.call_args_list if "server" in str(call)])
+
+    def test_a_registered_icon_says_which_program_a_launch_belongs_to(self):
+        for icon, launched, dated in (
+            (r"C:\Contoso\tool.exe", r"c:\contoso\tool.exe", True),
+            (r'"C:\Contoso\tool.exe",0', r"c:\contoso\tool.exe", True),
+            (r"C:\Contoso, Inc\tool.exe,-101", r"c:\contoso, inc\tool.exe", True),
+            (r"C:\Contoso, Inc\tool.exe", r"c:\contoso, inc\tool.exe", True),
+            (r"C:\Contoso\tool.ico", r"c:\contoso\tool.exe", False),
+            ("tool.exe", r"c:\contoso\tool.exe", False),
+        ):
+            with self.subTest(icon):
+                row = Application(name="Tool", uninstall_registry_key=r"HKEY_LOCAL_MACHINE\Uninstall\{A}")
+                self.assertEqual(self.date_rows([row], [launched], icons={"{A}": icon}), ["Tool"] * dated)
+
+    def test_a_program_name_counts_only_when_one_row_has_it(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folders = [Path(tmp) / name for name in ("One", "Two")]
+            for folder, programs in zip(folders, (("helper.exe", "one.exe", "unins000.exe"), ("helper.exe", "A" * 40 + ".exe"))):
+                (folder / "bin").mkdir(parents=True)
+                for program in programs:
+                    (folder / program).touch()
+            (folders[0] / "bin" / "inner").mkdir()
+            (folders[0] / "bin" / "inner" / "inner.exe").touch()
+            (folders[0] / "bin" / "stray.exe").touch()
+            for launched, dated in (
+                ("one.exe", ["One"]), ("helper.exe", []), ("inner.exe", ["Inner"]), ("a" * 29, ["Two"]), ("unins000.exe", []), ("two.exe", []),
+                ("stray.exe", []),
+            ):
+                with self.subTest(launched):
+                    rows = [
+                        *(Application(name=folder.name, install_location=str(folder)) for folder in folders),
+                        Application(name="Inner", install_location=str(folders[0] / "bin" / "inner")),
+                    ]
+                    self.assertEqual(self.date_rows(rows, prefetch=[launched]), dated)
+
+    def test_userassist_is_read_by_full_path_and_store_id(self):
+        def value(when=datetime(2026, 1, 15, 3, 30), size=72):
+            payload = bytearray(size)
+            struct.pack_into("<Q", payload, 60, self._filetime(when) if when else 0)
+            # An older layout had a time here. Today it's a counter.
+            struct.pack_into("<Q", payload, 8, self._filetime(datetime(2020, 1, 1)))
+            return bytes(payload)
+
+        system, unknown = "{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}", "{00000000-0000-0000-0000-000000000001}"
+        count = {
+            r"C:\Contoso\Tool.exe": value(), system + r"\cmd.exe": value(), unknown + r"\lost.exe": value(),
+            "Contoso.Notes_8wekyb3d8bbwe!App": value(), "MSEdge": value(), "UEME_CTLSESSION": value(size=1612),
+            r"C:\Contoso\Never.exe": value(None), r"C:\Contoso\Old.exe": value(size=16 + 60),
+            r"C:\Contoso\Tool.lnk": value(),
+        }
+        root = {"{CEBFF5CD}\\Count": {codecs.encode(name, "rot_13"): payload for name, payload in count.items()}}
+        fake_winreg = FakeWinreg({scanner_module.USERASSIST_ROOT: root})
+        fake_winreg.EnumKey = lambda key, index: "{CEBFF5CD}"
+        with mock.patch.object(scanner_module, "winreg", fake_winreg), \
+                mock.patch.object(ApplicationScanner, "_local_time", side_effect=lambda utc: utc.replace("15 03:", "14 22:")):
+            launched = ApplicationScanner()._build_userassist_last_used_map()
+
+        command_line = os.path.normcase(os.path.join(os.environ["SystemRoot"], "System32", "cmd.exe"))
+        self.assertEqual(launched, dict.fromkeys(
+            (r"c:\contoso\tool.exe", command_line, "contoso.notes_8wekyb3d8bbwe!app"), "2026-01-14 22:30:00"
+        ))
+
+    def test_launch_times_are_shown_on_this_pcs_clock(self):
+        for utc in ("2026-01-15 03:30:00", "2026-07-15 23:30:00"):
+            expected = datetime.fromisoformat(utc + "+00:00").astimezone().strftime("%Y-%m-%d %H:%M:%S")
+            self.assertEqual(ApplicationScanner._local_time(utc), expected)
+        self.assertEqual(ApplicationScanner._local_time(""), "")
+
+    def test_a_scan_says_when_prefetch_cannot_be_read(self):
+        for error, words in ((PermissionError(13, "denied"), "administrator"), (FileNotFoundError(2, "gone"), "gone")):
+            with self.subTest(words):
+                scanner = ApplicationScanner()
+                scanner.applications = [Application(name="Tool")]
+                with mock.patch.object(scanner_module, "Prefetch", mock.Mock()), \
+                        mock.patch.object(scanner_module.os, "listdir", side_effect=error), \
+                        mock.patch.object(scanner, "_build_userassist_last_used_map", return_value={}), \
+                        mock.patch.object(scanner, "_log_warning") as warning:
+                    scanner._apply_last_used_dates()
+                self.assertIn("Prefetch", warning.call_args.args[0])
+                self.assertIn(words, warning.call_args.args[0])
 
     def test_virustotal_hash_enrichment_hashes_and_reuses_cache(self):
         with tempfile.TemporaryDirectory() as tmp:

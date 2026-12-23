@@ -52,7 +52,7 @@ _PACKAGE_VERSION = re.compile(r"[A-Za-z0-9][A-Za-z0-9 .+_~()-]*")
 _UNSAFE_PACKAGE_CHARS = re.compile(r'[\s"&|<>^%;,\\/:*?\x00-\x1f\x7f-\x9f]')
 
 # These rows aren't programs. AppList 1.9 put the service name in winget_id.
-_NOT_A_PACKAGE = {
+NOT_A_PACKAGE = {
     "Driver", "Scheduled Task", "Service", "Startup", "Windows Feature", "WSL Distro",
 }
 
@@ -169,7 +169,7 @@ def winget_id_source(value: str) -> str:
 
 def winget_source(app: Application) -> str:
     """Return the winget source that can install a row: winget, msstore, or ''."""
-    return "" if app.app_type in _NOT_A_PACKAGE else winget_id_source(app.winget_id)
+    return "" if app.app_type in NOT_A_PACKAGE else winget_id_source(app.winget_id)
 
 
 def restore_method(app: Application) -> str:

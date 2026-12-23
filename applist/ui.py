@@ -814,7 +814,7 @@ class AppListWindow(ctk.CTk):
             "publisher": ("Publisher", 180),
             "version": ("Version", 100),
             "install_date": ("Installed", 105),
-            "last_used_date": ("Last Used", 145),
+            "last_used_date": ("Last Used", 215),
             "type": ("Type", 132),
             "source": ("Source", 132),
             "upgrade_available": ("Upgrade", 175),
@@ -1279,7 +1279,7 @@ class AppListWindow(ctk.CTk):
 
         values = (
             app.name, app.publisher, app.version, app.install_date,
-            app.last_used_date,
+            app.last_used,
             app.app_type, app.source, status, app.pin_status,
             f"{app.winget_id} (name match)" if app.winget_match else app.winget_id,
             app.sha256_hash, "Report" if app.virustotal_url else "",
@@ -1360,7 +1360,7 @@ class AppListWindow(ctk.CTk):
                     f"{app.name} {app.publisher} {app.version} {app.install_location} "
                     f"{app.uninstall_registry_key} {app.source} {app.app_type} {app.winget_id} {app.service_name} "
                     f"{app.package_family} {app.signature_kind} {app.entry_path} "
-                    f"{app.last_used_date} {app.executable_path} {app.sha256_hash} {app.virustotal_url} "
+                    f"{app.last_used} {app.executable_path} {app.sha256_hash} {app.virustotal_url} "
                     f"{app.consistency_status}"
                 ).lower()
                 if search_text not in searchable:

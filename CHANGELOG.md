@@ -24,6 +24,7 @@ All notable changes to AppList will be documented in this file.
 - A cancelled or failed scan no longer empties the window. The last full scan stays, and you can switch to the rows the unfinished one found. Those are labeled as partial, exports of them have PARTIAL in the file name, and they can't be saved or compared as a baseline.
 - AppList no longer runs a program's own uninstall command, because any other program could have changed it. The right-click menu copies the command for you to check and can open Installed apps in Windows Settings. MSI and Microsoft Store apps still uninstall from the menu, and AppList now tells you whether it worked.
 - Store apps show the name and publisher you see in Windows, and x64, x86, Arm64 or neutral in the Architecture column instead of "UWP". The CSV, text and JSON exports also have the package family and who signed the package.
+- Every last-used date says where it came from, UserAssist or Prefetch. The CSV export has a Last Used Source column, and a scan without administrator rights tells you Prefetch was left out.
 - The CSV and text exports say where Windows keeps each scheduled task and startup item. Those rows no longer fill in an install location, since the folder isn't theirs.
 - Services have a Service Name column in the CSV export. Their short names used to sit in the Winget ID column, where the "Winget Matched" filter counted them as matches.
 - The PowerShell install script gets the newest version of each winget package. Add `--exact-versions` for the versions you had.
@@ -34,6 +35,9 @@ All notable changes to AppList will be documented in this file.
 - Shared libraries that Store apps bring along stay out of the list. Many of them used to get in.
 - A Store app that updates itself shows as a version change in a comparison instead of one app removed and another added.
 - The removal script no longer tries to remove packages that are part of Windows, such as the lock screen. Windows refuses, so each one only gave an error.
+- Opening one app no longer puts a last-used date on others. Opening one Microsoft app could date most of them, because AppList matched on words in the name. Now a launch counts only when the program's full path, its Store ID, or a file name no other app has points to one app, so expect fewer dates.
+- Last-used times are in your own time zone. They were in UTC.
+- AppList no longer reads ShimCache for last-used dates. The time in it is when a file last changed, not when it ran.
 - Scheduled tasks and startup items each count as their own entry in a comparison. Tasks in one folder used to look like a single app, so a new one could go unnoticed.
 - Two startup items with the same name are both listed, such as one for you and one for everyone.
 - Scheduled tasks no longer say "Missing path", and AppList no longer measures the whole system drive because of them. The Location column shows the task's own path.

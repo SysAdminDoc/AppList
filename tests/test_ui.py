@@ -48,6 +48,11 @@ class RowTests(unittest.TestCase):
             self.assertIn(shown, values)
 
 
+    def test_a_last_used_date_names_its_source(self):
+        for source, shown in (("UserAssist", "2026-06-27 14:30:05 (UserAssist)"), ("", "2026-06-27 14:30:05")):
+            app = Application(name="Alpha", last_used_date="2026-06-27 14:30:05", last_used_source=source)
+            self.assertIn(shown, AppListWindow._row_values(None, app)[0])
+
     def test_an_entry_without_a_folder_shows_where_windows_keeps_it(self):
         task = Application(name="Nightly", app_type="Scheduled Task", entry_path=r"\Vendor\Nightly")
         tool = Application(name="Tool", install_location=r"C:\Tool")

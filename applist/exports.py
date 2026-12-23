@@ -168,7 +168,7 @@ def write_txt_export(
             if app.install_date:
                 f.write(f"       Install Date:     {app.install_date}\n")
             if app.last_used_date:
-                f.write(f"       Last Used:        {app.last_used_date}\n")
+                f.write(f"       Last Used:        {app.last_used}\n")
             if app.install_location:
                 f.write(f"       Install Location: {app.install_location}\n")
             if app.executable_path:
@@ -238,6 +238,7 @@ def write_csv_export(apps: List[Application], filepath: str, *, redacted: bool =
             "Package Family",
             "Signature Kind",
             "Entry Path",
+            "Last Used Source",
             "Startup Impact",
         ])
         for app in apps:
@@ -300,7 +301,7 @@ def write_markdown_export(
         consistency = app.consistency_status.replace("|", "\\|")
         return (
             f"| {i} | {name} | {pub} | {app.version} | {app.install_date} | "
-            f"{app.last_used_date} | {app.estimated_size} | {wid} | {app.sha256_hash} | {vt_link} | {consistency} |\n"
+            f"{app.last_used} | {app.estimated_size} | {wid} | {app.sha256_hash} | {vt_link} | {consistency} |\n"
         )
 
     with open(filepath, "w", encoding="utf-8") as f:
@@ -1037,7 +1038,7 @@ def write_html_export(
             f"<td>{html_mod.escape(app.publisher)}</td>"
             f"<td>{html_mod.escape(app.version)}</td>"
             f"<td>{html_mod.escape(app.install_date)}</td>"
-            f"<td>{html_mod.escape(app.last_used_date)}</td>"
+            f"<td>{html_mod.escape(app.last_used)}</td>"
             f"<td>{html_mod.escape(app.app_type)}</td>"
             f"<td>{html_mod.escape(app.source)}</td>"
             f"<td>{html_mod.escape(app.estimated_size)}</td>"
