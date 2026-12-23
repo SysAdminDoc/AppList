@@ -1,12 +1,21 @@
 import io
+import json
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from applist.models import Application
-from applist.ui import AppListWindow, FILTER_DEBOUNCE_MS, get_page_bounds, get_source_group_counts
+from applist.models import Application, ScanDiagnostic, ScanResult
+from applist.ui import (
+    AppListWindow,
+    FILTER_DEBOUNCE_MS,
+    describe_shown_scan,
+    export_filename,
+    get_page_bounds,
+    get_source_group_counts,
+)
 
 
 class PaginationTests(unittest.TestCase):
@@ -35,6 +44,7 @@ class WingetExportTests(unittest.TestCase):
         window = SimpleNamespace(
             filtered_apps=apps,
             redact_exports_var=SimpleNamespace(get=lambda: False),
+            shown_scan=None,
             _ensure_exportable_rows=lambda: True,
             _update_status=mock.Mock(),
         )
@@ -62,6 +72,145 @@ class WingetExportTests(unittest.TestCase):
 
         ask.assert_not_called()
         box.showwarning.assert_called_once()
+
+
+class ScanTests(unittest.TestCase):
+    """Drive the scan methods with a stand-in window, since a real one would open on screen."""
+
+    def _window(self, results):
+        window = mock.Mock(
+            is_scanning=False, applications=[], shown_scan=None, last_full_scan=None, last_partial_scan=None,
+            scan_diagnostics=[], _scan_poll_id=None, statuses=[],
+        )
+        window._update_status = window.statuses.append
+        for name in ("_start_scan", "_poll_scan", "_cancel_scan", "_on_scan_finished", "_show_scan",
+                     "_switch_shown_scan", "_on_close"):
+            setattr(window, name, getattr(AppListWindow, name).__get__(window))
+
+        class Scanner:
+            def __init__(self, progress_callback, status_callback):
+                self._cancelled = False
+                self.release = threading.Event()
+                window.scanners.append(self)
+                self.status_callback = status_callback
+
+            def cancel(self):
+                self._cancelled = True
+                self.release.set()
+
+            def scan(self):
+                self.status_callback("Phase 1/18")
+                self.release.wait(10)
+                return results.pop(0)
+
+        window.scanners = []
+        patcher = mock.patch("applist.ui.ApplicationScanner", Scanner)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        box = mock.patch("applist.ui.messagebox")
+        self.box = box.start()
+        self.addCleanup(box.stop)
+        return window
+
+    def _finish(self, window, cancel=False):
+        """Let the scan end, then run the poll the window scheduled."""
+        if cancel:
+            window._cancel_scan()
+        window.scanners[-1].release.set()
+        window.scan_thread.join(10)
+        _delay, poll, events = window.after.call_args.args
+        poll(events)
+
+    def test_cancelled_scan_keeps_the_last_full_one_and_offers_the_partial_rows(self):
+        full = ScanResult([Application(name="Alpha"), Application(name="Beta")], [])
+        partial = ScanResult([Application(name="Alpha")], [], "The scan was cancelled")
+        window = self._window([full, partial])
+
+        window._start_scan()
+        self._finish(window)
+        window._start_scan()
+        self.assertIs(window.shown_scan, full)
+        self.assertEqual(window.applications, full.applications)
+        self._finish(window, cancel=True)
+
+        self.assertFalse(window.is_scanning)
+        self.assertIs(window.shown_scan, full)
+        self.assertEqual(window.applications, full.applications)
+        self.assertIn("cancelled. It found 1 applications", window.statuses[-1])
+        notice, action = describe_shown_scan(full, window.last_full_scan, window.last_partial_scan, False)
+        self.assertIn("still looking at the full scan", notice)
+        self.assertEqual(action, "Show 1 partial rows")
+
+        window._switch_shown_scan()
+        self.assertEqual(window.applications, partial.applications)
+        notice, action = describe_shown_scan(partial, full, partial, False)
+        self.assertTrue(notice.startswith("PARTIAL."))
+        self.assertEqual(action, "Show the last full scan")
+        window._switch_shown_scan()
+        self.assertEqual(window.applications, full.applications)
+
+    def test_failed_first_scan_shows_its_rows_as_partial(self):
+        partial = ScanResult([Application(name="Alpha")], [], "The scan failed: disk error")
+        window = self._window([partial])
+
+        window._start_scan()
+        self._finish(window)
+
+        self.assertIs(window.shown_scan, partial)
+        self.assertIsNone(window.last_full_scan)
+        self.assertIn("disk error", self.box.showerror.call_args.args[1])
+        self.assertEqual(describe_shown_scan(partial, None, partial, False)[1], "")
+
+    def test_only_one_scan_runs_and_cancel_waits_for_it_to_stop(self):
+        window = self._window([ScanResult([], [], "The scan was cancelled")])
+        window._start_scan()
+        window._start_scan()
+        self.assertEqual(len(window.scanners), 1)
+
+        self.addCleanup(window.scanners[0].release.set)
+        window.scanners[0].release = mock.Mock()  # The scan is slow to notice.
+        window._cancel_scan()
+        self.assertTrue(window.is_scanning)
+        self.assertEqual(window.statuses[-1], "Stopping the scan...")
+
+    def test_closing_mid_scan_stops_it_and_leaves_no_callback(self):
+        window = self._window([ScanResult([], [], "The scan was cancelled")])
+        window._start_scan()
+        calls = window.after.call_count
+
+        window._on_close()
+
+        self.assertTrue(window.scanners[0]._cancelled)
+        self.assertFalse(window.scan_thread.is_alive())
+        window.after_cancel.assert_called_once_with(window.after.return_value)
+        window.destroy.assert_called_once_with()
+        self.assertEqual(window.after.call_count, calls)
+
+    def test_partial_exports_say_so_in_their_name(self):
+        partial = ScanResult([], [], "The scan was cancelled")
+        self.assertRegex(export_filename("AppList_Export", ".csv", partial), r"^AppList_Export_PARTIAL_\d{8}_\d{6}\.csv$")
+        self.assertRegex(export_filename("AppList_Export", ".csv", ScanResult([], [])), r"^AppList_Export_\d{8}_\d{6}\.csv$")
+
+    def test_a_partial_scan_cannot_become_or_meet_a_baseline(self):
+        for problem, expected in (("", "normal"), ("The scan was cancelled", "disabled")):
+            with self.subTest(problem=problem):
+                window = mock.Mock(shown_scan=ScanResult([], [], problem))
+                AppListWindow._set_export_buttons_enabled(window, True)
+                window.export_csv_btn.configure.assert_called_once_with(state="normal")
+                window.baseline_btn.configure.assert_called_once_with(state=expected)
+                window.compare_btn.configure.assert_called_once_with(state=expected)
+
+    def test_scan_log_records_every_source_and_whether_the_scan_finished(self):
+        result = ScanResult(
+            [Application(name="Alpha")], [ScanDiagnostic("Services", "cancelled")], "The scan was cancelled"
+        )
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict("os.environ", {"APPDATA": tmp}):
+            AppListWindow._save_scan_log(mock.Mock(), result)
+            log = json.loads((Path(tmp) / "AppList" / "last_scan.json").read_text(encoding="utf-8"))
+
+        self.assertFalse(log["complete"])
+        self.assertEqual(log["application_count"], 1)
+        self.assertEqual(log["diagnostics"][0]["status"], "cancelled")
 
 
 class UninstallTests(unittest.TestCase):

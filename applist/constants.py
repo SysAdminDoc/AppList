@@ -37,23 +37,25 @@ REGISTRY_PATHS = [
     (winreg.HKEY_CURRENT_USER, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall", "HKCU"),
 ]
 
-CANONICAL_SCAN_SOURCES = {
-    "registry",
-    "store",
-    "program_files",
-    "chocolatey",
-    "scoop",
-    "pip",
-    "winget",
-    "startup",
-    "portable",
-    "drivers",
-    "features",
-    "wsl",
-    "services",
-    "scheduled_tasks",
-    "provisioned",
+# Every scan source in the order it runs: command-line name -> name people see.
+SCAN_SOURCES = {
+    "registry": "Windows Registry",
+    "store": "Microsoft Store",
+    "program_files": "Program Files",
+    "chocolatey": "Chocolatey",
+    "scoop": "Scoop",
+    "pip": "Python (pip)",
+    "startup": "Startup Items",
+    "portable": "Portable Apps",
+    "drivers": "Drivers",
+    "features": "Windows Features",
+    "wsl": "WSL Distros",
+    "services": "Services",
+    "scheduled_tasks": "Scheduled Tasks",
+    "provisioned": "Provisioned Packages",
+    "winget": "winget",
 }
+CANONICAL_SCAN_SOURCES = set(SCAN_SOURCES)
 
 SCAN_SOURCE_ALIASES = {
     "all": CANONICAL_SCAN_SOURCES,

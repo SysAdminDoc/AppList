@@ -11,6 +11,7 @@ All notable changes to AppList will be documented in this file.
 
 ### Changed
 - Install, removal and restore scripts all start as a dry run. Add `-Run` to make changes. The removal script also needs `-AllowPackageManagers` before it uses winget, Chocolatey, Scoop or pip.
+- A cancelled or failed scan no longer empties the window. The last full scan stays, and you can switch to the rows the unfinished one found. Those are labeled as partial, exports of them have PARTIAL in the file name, and they can't be saved or compared as a baseline.
 - AppList no longer runs a program's own uninstall command, because any other program could have changed it. The right-click menu copies the command for you to check and can open Installed apps in Windows Settings. MSI and Microsoft Store apps still uninstall from the menu, and AppList now tells you whether it worked.
 - The PowerShell install script gets the newest version of each winget package. Add `--exact-versions` for the versions you had.
 
@@ -18,6 +19,9 @@ All notable changes to AppList will be documented in this file.
 - App names can't run as code in the scripts AppList writes. A line break, a quote or a name like `--%` was enough before.
 - "Uninstall" on a startup item no longer starts the program. The menu now offers to copy its startup command instead.
 - The removal script leaves out programs that Windows itself won't uninstall, such as Microsoft Edge on some PCs. It also stopped guessing at Store apps by part of their name, which could have removed the wrong ones.
+- Cancel waits for the running step to stop, so two scans can't run at once. Closing the window during a scan stops it too.
+- When winget lists nothing at all, as it does in an outage, the window keeps the package IDs from the scan before.
+- Diagnostics list every source after a cancelled scan, including the ones it never reached.
 - AppList.exe opens its window again. The v1.8.0 download stopped at an error that ended in `KeyError: 'bg_input'`.
 - AppList.exe is built with PyInstaller 6.22.3. If you run the v1.8.0 exe as administrator, please update, because the PyInstaller it was built with had a flaw that could let another program on the PC run its own code with those rights ([GHSA-9fxf-4qw3-ghmr](https://github.com/pyinstaller/pyinstaller/security/advisories/GHSA-9fxf-4qw3-ghmr)).
 - `winget import` accepts the files AppList writes. Every earlier file was refused with "JSON file is not valid" because its date had no time zone. If you still have an old restore bundle, `--validate-bundle` says which line to change so you can use it.

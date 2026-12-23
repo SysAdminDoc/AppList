@@ -4,6 +4,7 @@ import hashlib
 import os
 import re
 from dataclasses import dataclass, field, asdict
+from datetime import datetime
 from typing import Any, Dict, List, Mapping
 
 
@@ -103,6 +104,19 @@ class ScanDiagnostic:
 
     def to_dict(self) -> Dict[str, object]:
         return asdict(self)
+
+
+@dataclass
+class ScanResult:
+    """What one scan found, and why it stopped early if it did."""
+    applications: List["Application"]
+    diagnostics: List[ScanDiagnostic]
+    problem: str = ""  # "The scan was cancelled", or "" when every source got its turn
+    finished: datetime = field(default_factory=datetime.now)
+
+    @property
+    def complete(self) -> bool:
+        return not self.problem
 
 
 @dataclass

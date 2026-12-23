@@ -1,16 +1,18 @@
 """GUI components for AppList — customtkinter-based dark-themed application window."""
 
 import os
+import queue
 import subprocess
 import tempfile
 import threading
 import webbrowser
 import json
 import csv
+from collections import Counter
 from datetime import datetime
 from tkinter import ttk, filedialog, messagebox
 import tkinter as tk
-from typing import Optional, Dict, List, Any
+from typing import Optional, Dict, List, Any, Tuple
 
 import customtkinter as ctk
 
@@ -23,8 +25,8 @@ from .constants import (
     SOURCE_FILTERS,
     UPGRADE_FILTERS,
 )
-from .models import Application, ScanDiagnostic
-from .scanner import ApplicationScanner
+from .models import Application, ScanDiagnostic, ScanResult
+from .scanner import ApplicationScanner, keep_known_winget_ids
 from .exports import (
     write_txt_export,
     write_csv_export,
@@ -43,6 +45,8 @@ from .exports import (
 )
 
 PAGE_SIZE = 500
+SCAN_POLL_MS = 100
+SCAN_CLOSE_SECONDS = 2
 FILTER_DEBOUNCE_MS = 150
 UNINSTALL_POLL_MS = 500
 # Exit codes from Windows Installer. A Store removal ends with 0 or 1.
@@ -194,6 +198,39 @@ class SecondaryButton(ctk.CTkButton):
         super().__init__(master, **default_config)
 
 
+def describe_shown_scan(
+    shown: Optional[ScanResult],
+    last_full: Optional[ScanResult],
+    last_partial: Optional[ScanResult],
+    is_scanning: bool,
+) -> Tuple[str, str]:
+    """Return the notice above the table and its button's label, '' where there's none."""
+    if shown is None:
+        return "", ""
+    kind = "full" if shown.complete else "partial"
+    when = f"{shown.finished:%b} {shown.finished.day}, {shown.finished:%I:%M %p}".replace(", 0", ", ")
+    if is_scanning:
+        return (f"A new scan is running. These rows are from the {kind} scan on {when}.", "") if shown.applications else ("", "")
+    if not shown.complete:
+        return (
+            f"PARTIAL. {shown.problem}, so some programs are missing here. Exports are marked as partial.",
+            "Show the last full scan" if last_full else "",
+        )
+    if last_partial is None:
+        return "", ""
+    found = len(last_partial.applications)
+    return (
+        f"{last_partial.problem}. You're still looking at the full scan from {when}.",
+        f"Show {found} partial rows" if found else "",
+    )
+
+
+def export_filename(stem: str, extension: str, scan: Optional[ScanResult]) -> str:
+    """Suggest a dated file name that says so when the scan behind it is partial."""
+    partial = "_PARTIAL" if scan is not None and not scan.complete else ""
+    return f"{stem}{partial}_{datetime.now():%Y%m%d_%H%M%S}{extension}"
+
+
 # ══════════════════════════════════════════════════════════════════════════════
 # MAIN APPLICATION WINDOW
 # ══════════════════════════════════════════════════════════════════════════════
@@ -225,6 +262,10 @@ class AppListWindow(ctk.CTk):
         self.scan_diagnostics: List[ScanDiagnostic] = []
         self.tree_iid_to_index: Dict[str, int] = {}
         self.scan_thread = None
+        self.shown_scan: Optional[ScanResult] = None
+        self.last_full_scan: Optional[ScanResult] = None
+        self.last_partial_scan: Optional[ScanResult] = None
+        self._scan_poll_id = None
         self.sort_column = "name"
         self.sort_reverse = False
         self.current_page = 0
@@ -708,9 +749,25 @@ class AppListWindow(ctk.CTk):
             "startup_impact",
         )
 
+        # Says which scan the rows come from when that isn't obvious
+        self.scan_notice = ctk.CTkFrame(
+            content_frame, fg_color=COLORS["bg_primary"], corner_radius=6,
+            border_width=1, border_color=COLORS["border_strong"],
+        )
+        self.scan_notice_label = ctk.CTkLabel(
+            self.scan_notice, text="",
+            font=ctk.CTkFont(family="Segoe UI", size=12, weight="bold"),
+            text_color=COLORS["accent_warning"],
+        )
+        self.scan_notice_label.pack(side="left", padx=12, pady=8)
+        self.scan_notice_button = SecondaryButton(
+            self.scan_notice, text="", width=170, command=self._switch_shown_scan,
+        )
+
         # Create treeview with scrollbar
         tree_frame = ctk.CTkFrame(content_frame, fg_color="transparent")
         tree_frame.pack(fill="both", expand=True, padx=2, pady=2)
+        self.tree_frame = tree_frame
 
         # Scrollbars
         y_scroll = ctk.CTkScrollbar(
@@ -882,9 +939,13 @@ class AppListWindow(ctk.CTk):
             self.export_json_btn, self.export_winget_btn, self.export_html_btn,
             self.export_pip_btn, self.export_choco_btn, self.export_ps1_btn,
             self.export_removal_btn, self.export_bundle_btn,
-            self.baseline_btn, self.compare_btn,
         ):
             button.configure(state=state)
+        # Comparing half a scan would report everything it missed as removed.
+        if self.shown_scan is not None and not self.shown_scan.complete:
+            state = "disabled"
+        self.baseline_btn.configure(state=state)
+        self.compare_btn.configure(state=state)
 
     def _update_pagination_controls(self, start: int, end: int):
         total = len(self.filtered_apps)
@@ -944,137 +1005,141 @@ class AppListWindow(ctk.CTk):
     # ══════════════════════════════════════════════════════════════════════════
 
     def _start_scan(self):
+        if self.is_scanning:
+            return
         self.is_scanning = True
-        self.scan_has_run = False
         self._set_status_tone("progress")
         self.scan_button.configure(state="disabled")
         self.cancel_button.configure(state="normal")
-        self._set_export_buttons_enabled(False)
-        self.progress_bar.set(0)
-        self.progress_percent_label.configure(text="0%")
-        self.count_label.configure(text="Scanning all configured sources")
-        self._show_empty_state(
-            "Scanning system",
-            "Collecting registry, Store, package-manager, winget, and recent-use details.",
-            tone="progress",
+        self._show_progress(0)
+        self._refresh_scan_view()
+        if not self.applications:
+            self.count_label.configure(text="Scanning all configured sources")
+            for card in (self.stats_total, self.stats_desktop, self.stats_store, self.stats_unregistered):
+                card.set_value("...")
+
+        # The scan thread only writes to this queue. Tk isn't safe to call from there.
+        events = queue.SimpleQueue()
+        scanner = ApplicationScanner(
+            progress_callback=lambda value, maximum=100: events.put(("progress", value, maximum)),
+            status_callback=lambda status: events.put(("status", status)),
         )
-
-        for item in self.tree.get_children():
-            self.tree.delete(item)
-        self.applications = []
-        self.filtered_apps = []
-        self.scan_diagnostics = []
-        self.tree_iid_to_index = {}
-        self.current_page = 0
-
-        self.stats_total.set_value("...")
-        self.stats_desktop.set_value("...")
-        self.stats_store.set_value("...")
-        self.stats_unregistered.set_value("...")
-
-        self.scanner = ApplicationScanner(
-            progress_callback=self._update_progress,
-            status_callback=self._update_status,
+        self.scanner = scanner
+        self.scan_thread = threading.Thread(
+            target=lambda: events.put(("finished", scanner.scan())), daemon=True
         )
-
-        self.scan_thread = threading.Thread(target=self._run_scan, daemon=True)
         self.scan_thread.start()
+        self._poll_scan(events)
 
-    def _run_scan(self):
-        try:
-            apps = self.scanner.scan_all()
-            self.after(0, lambda: self._on_scan_complete(apps))
-        except Exception as e:
-            self.after(0, lambda: self._on_scan_error(str(e)))
+    def _poll_scan(self, events: queue.SimpleQueue):
+        """Show what the scan thread reported since the last look."""
+        while True:
+            try:
+                kind, *details = events.get_nowait()
+            except queue.Empty:
+                break
+            if kind == "finished":
+                self._scan_poll_id = None
+                self._on_scan_finished(*details)
+                return
+            if self.scanner._cancelled:
+                continue
+            if kind == "progress":
+                self._show_progress(*details)
+            else:
+                self._update_status(*details)
+        self._scan_poll_id = self.after(SCAN_POLL_MS, self._poll_scan, events)
 
     def _cancel_scan(self):
-        if self.scanner:
+        if self.scanner and self.is_scanning:
             self.scanner.cancel()
-        self.is_scanning = False
-        self._update_status("Scan cancelled.")
-        self.scan_button.configure(state="normal")
-        self.cancel_button.configure(state="disabled")
-        self._set_export_buttons_enabled(bool(self.filtered_apps))
-        self._set_status_tone("warning")
-        if not self.filtered_apps:
-            self._show_empty_state(
-                "Scan cancelled",
-                "No inventory was captured. Run a fresh scan when you are ready.",
-                action_text="Scan System", action_command=self._start_scan, tone="warning",
-            )
+            self.cancel_button.configure(state="disabled")
+            self._update_status("Stopping the scan...")
+            self._set_status_tone("warning")
 
-    def _on_scan_complete(self, apps: List[Application]):
-        was_cancelled = bool(self.scanner and self.scanner._cancelled)
+    def _on_scan_finished(self, result: ScanResult):
         self.is_scanning = False
         self.scan_has_run = True
-        self.applications = apps
-        self.filtered_apps = apps.copy()
-        self.scan_diagnostics = self.scanner.scan_diagnostics if self.scanner else []
-        self.current_page = 0
-
-        desktop_count = sum(1 for a in apps if a.app_type == "Desktop")
-        store_count = sum(1 for a in apps if a.app_type == "Store App")
-        other_count = sum(1 for a in apps if a.app_type not in ("Desktop", "Store App"))
-
-        self.stats_total.set_value(str(len(apps)))
-        self.stats_desktop.set_value(str(desktop_count))
-        self.stats_store.set_value(str(store_count))
-        self.stats_unregistered.set_value(str(other_count))
-
-        self._apply_filters()
-
         self.scan_button.configure(state="normal")
         self.cancel_button.configure(state="disabled")
-        self._set_export_buttons_enabled(bool(self.filtered_apps))
-        self.diagnostics_btn.configure(state="normal" if self.scan_diagnostics else "disabled")
-        self._save_scan_log()
+        found = len(result.applications)
 
-        if was_cancelled:
-            self._update_status(f"Scan cancelled. Captured {len(apps)} applications before stopping.")
-            self._set_status_tone("warning")
-        else:
-            self.progress_bar.set(1)
-            self.progress_percent_label.configure(text="100%")
-            diagnostic_count = sum(
-                1 for diagnostic in self.scan_diagnostics
+        if result.complete:
+            keep_known_winget_ids(result, self.last_full_scan)
+            self.last_full_scan, self.last_partial_scan = result, None
+            self._show_scan(result)
+            self._show_progress(100)
+            notices = sum(
+                1 for diagnostic in result.diagnostics
                 if diagnostic.status in {"skipped", "warning", "failed"} or diagnostic.warnings
             )
-            if diagnostic_count:
+            if notices:
                 self._update_status(
-                    f"Scan complete with {diagnostic_count} diagnostic notices. "
-                    f"Found {len(apps)} applications."
+                    f"Scan complete with {notices} diagnostic notices. Found {found} applications."
                 )
-                self._set_status_tone("warning")
             else:
-                self._update_status(f"Scan complete. Found {len(apps)} applications.")
-                self._set_status_tone("idle")
+                self._update_status(f"Scan complete. Found {found} applications.")
+            self._set_status_tone("warning" if notices else "idle")
+        else:
+            self.last_partial_scan = result
+            self._show_scan(self.last_full_scan or result)
+            self._show_progress(0)
+            cancelled = self.scanner._cancelled
+            self._update_status(
+                f"Scan {'cancelled' if cancelled else 'failed'}. It found {found} applications before it stopped."
+            )
+            self._set_status_tone("warning" if cancelled else "error")
+        self._save_scan_log(result)
+        if not result.complete and not self.scanner._cancelled:
+            messagebox.showerror("Scan Error", f"{result.problem}\n\nThe last full scan is still here if you had one.")
 
-    def _on_scan_error(self, error: str):
-        self.is_scanning = False
-        messagebox.showerror("Scan Error", f"An error occurred during scanning:\n{error}")
-        self.scan_button.configure(state="normal")
-        self.cancel_button.configure(state="disabled")
-        self._set_export_buttons_enabled(bool(self.filtered_apps))
-        self.progress_bar.set(0)
-        self.progress_percent_label.configure(text="0%")
-        self._set_status_tone("error")
-        self._show_empty_state(
-            "Scan did not complete",
-            "Review the error message, then run the scan again.",
-            action_text="Scan System", action_command=self._start_scan, tone="error",
+    def _show_scan(self, result: ScanResult):
+        """Put a scan's rows in the table, or redraw them if they're already there."""
+        if result is self.shown_scan:
+            self._refresh_scan_view()
+            return
+        self.shown_scan = result
+        self.applications = result.applications
+        self.scan_diagnostics = result.diagnostics
+        kinds = Counter(app.app_type for app in self.applications)
+        self.stats_total.set_value(str(len(self.applications)))
+        self.stats_desktop.set_value(str(kinds["Desktop"]))
+        self.stats_store.set_value(str(kinds["Store App"]))
+        self.stats_unregistered.set_value(str(len(self.applications) - kinds["Desktop"] - kinds["Store App"]))
+        self.diagnostics_btn.configure(state="normal" if self.scan_diagnostics else "disabled")
+        self._apply_filters()
+        self._refresh_scan_notice()
+
+    def _refresh_scan_view(self):
+        self._populate_treeview()
+        self._refresh_scan_notice()
+
+    def _refresh_scan_notice(self):
+        notice, action = describe_shown_scan(
+            self.shown_scan, self.last_full_scan, self.last_partial_scan, self.is_scanning
         )
-        self._update_status("Scan failed. See error message.")
+        self.scan_notice_label.configure(text=notice)
+        self.scan_notice_button.configure(text=action)
+        if action:
+            self.scan_notice_button.pack(side="right", padx=8, pady=6)
+        else:
+            self.scan_notice_button.pack_forget()
+        if notice:
+            self.scan_notice.pack(fill="x", padx=6, pady=(6, 2), before=self.tree_frame)
+        else:
+            self.scan_notice.pack_forget()
 
-    def _update_progress(self, value: float, maximum: float = 100):
+    def _switch_shown_scan(self):
+        """Go between the last full scan and the partial one after it."""
+        self._show_scan(self.last_partial_scan if self.shown_scan.complete else self.last_full_scan)
+
+    def _show_progress(self, value: float, maximum: float = 100):
         ratio = 0 if maximum <= 0 else max(0, min(value / maximum, 1))
-        percent = int(round(ratio * 100))
-        self.after(0, lambda: (
-            self.progress_bar.set(ratio),
-            self.progress_percent_label.configure(text=f"{percent}%"),
-        ))
+        self.progress_bar.set(ratio)
+        self.progress_percent_label.configure(text=f"{round(ratio * 100)}%")
 
     def _update_status(self, status: str):
-        self.after(0, lambda: self.status_label.configure(text=status))
+        self.status_label.configure(text=status)
 
     # ══════════════════════════════════════════════════════════════════════════
     # FILTERING & SORTING
@@ -1124,11 +1189,17 @@ class AppListWindow(ctk.CTk):
         self._set_export_buttons_enabled(bool(self.filtered_apps) and not self.is_scanning)
         self._update_pagination_controls(start, end)
 
-        if self.is_scanning:
+        if self.is_scanning and not self.applications:
             self._show_empty_state(
                 "Scanning system",
                 "Collecting registry, Store, package-manager, winget, and recent-use details.",
                 tone="progress",
+            )
+        elif not self.applications and self.shown_scan is not None and not self.shown_scan.complete:
+            self._show_empty_state(
+                "No inventory yet",
+                f"{self.shown_scan.problem} before it found anything. Run it again when you're ready.",
+                action_text="Scan System", action_command=self._start_scan, tone="warning",
             )
         elif not self.applications and self.scan_has_run:
             self._show_empty_state(
@@ -1379,10 +1450,9 @@ class AppListWindow(ctk.CTk):
     def _export_txt(self):
         if not self._ensure_exportable_rows():
             return
-        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         filepath = filedialog.asksaveasfilename(
             defaultextension=".txt", filetypes=[("Text Files", "*.txt"), ("All Files", "*.*")],
-            initialfile=f"AppList_Export_{timestamp}.txt", title="Export as Text File",
+            initialfile=export_filename("AppList_Export", ".txt", self.shown_scan), title="Export as Text File",
         )
         if not filepath:
             return
@@ -1397,10 +1467,9 @@ class AppListWindow(ctk.CTk):
     def _export_csv(self):
         if not self._ensure_exportable_rows():
             return
-        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         filepath = filedialog.asksaveasfilename(
             defaultextension=".csv", filetypes=[("CSV Files", "*.csv"), ("All Files", "*.*")],
-            initialfile=f"AppList_Export_{timestamp}.csv", title="Export as CSV File",
+            initialfile=export_filename("AppList_Export", ".csv", self.shown_scan), title="Export as CSV File",
         )
         if not filepath:
             return
@@ -1415,10 +1484,9 @@ class AppListWindow(ctk.CTk):
     def _export_markdown(self):
         if not self._ensure_exportable_rows():
             return
-        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         filepath = filedialog.asksaveasfilename(
             defaultextension=".md", filetypes=[("Markdown Files", "*.md"), ("All Files", "*.*")],
-            initialfile=f"AppList_Export_{timestamp}.md", title="Export as Markdown Report",
+            initialfile=export_filename("AppList_Export", ".md", self.shown_scan), title="Export as Markdown Report",
         )
         if not filepath:
             return
@@ -1433,10 +1501,9 @@ class AppListWindow(ctk.CTk):
     def _export_json(self):
         if not self._ensure_exportable_rows():
             return
-        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         filepath = filedialog.asksaveasfilename(
             defaultextension=".json", filetypes=[("JSON Files", "*.json"), ("All Files", "*.*")],
-            initialfile=f"AppList_Export_{timestamp}.json", title="Export as JSON",
+            initialfile=export_filename("AppList_Export", ".json", self.shown_scan), title="Export as JSON",
         )
         if not filepath:
             return
@@ -1451,10 +1518,9 @@ class AppListWindow(ctk.CTk):
     def _export_html(self):
         if not self._ensure_exportable_rows():
             return
-        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         filepath = filedialog.asksaveasfilename(
             defaultextension=".html", filetypes=[("HTML Files", "*.html"), ("All Files", "*.*")],
-            initialfile=f"AppList_Dashboard_{timestamp}.html", title="Export as HTML Dashboard",
+            initialfile=export_filename("AppList_Dashboard", ".html", self.shown_scan), title="Export as HTML Dashboard",
         )
         if not filepath:
             return
@@ -1478,10 +1544,9 @@ class AppListWindow(ctk.CTk):
                 "None of the scanned applications could be matched to a winget package ID.\n\n"
                 "Ensure winget is installed and run a fresh scan.")
             return
-        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         filepath = filedialog.asksaveasfilename(
             defaultextension=".json", filetypes=[("JSON Files", "*.json"), ("All Files", "*.*")],
-            initialfile=f"WingetPackages_{timestamp}.json", title="Export Winget Package List",
+            initialfile=export_filename("WingetPackages", ".json", self.shown_scan), title="Export Winget Package List",
         )
         if not filepath:
             return
@@ -1506,10 +1571,9 @@ class AppListWindow(ctk.CTk):
                 "None of the filtered applications are Python (pip) packages.\n\n"
                 "Include pip packages in your scan or clear filters.")
             return
-        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         filepath = filedialog.asksaveasfilename(
             defaultextension=".txt", filetypes=[("Text Files", "*.txt"), ("All Files", "*.*")],
-            initialfile=f"requirements_{timestamp}.txt", title="Export pip Requirements",
+            initialfile=export_filename("requirements", ".txt", self.shown_scan), title="Export pip Requirements",
         )
         if not filepath:
             return
@@ -1533,11 +1597,10 @@ class AppListWindow(ctk.CTk):
                 "None of the filtered applications are Chocolatey packages.\n\n"
                 "Include Chocolatey packages in your scan or clear filters.")
             return
-        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         filepath = filedialog.asksaveasfilename(
             defaultextension=".config",
             filetypes=[("Config Files", "*.config"), ("XML Files", "*.xml"), ("All Files", "*.*")],
-            initialfile=f"packages_{timestamp}.config", title="Export Chocolatey Packages",
+            initialfile=export_filename("packages", ".config", self.shown_scan), title="Export Chocolatey Packages",
         )
         if not filepath:
             return
@@ -1554,11 +1617,10 @@ class AppListWindow(ctk.CTk):
     def _export_ps1(self):
         if not self._ensure_exportable_rows():
             return
-        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         filepath = filedialog.asksaveasfilename(
             defaultextension=".ps1",
             filetypes=[("PowerShell Scripts", "*.ps1"), ("All Files", "*.*")],
-            initialfile=f"AppList_Install_{timestamp}.ps1",
+            initialfile=export_filename("AppList_Install", ".ps1", self.shown_scan),
             title="Export PowerShell Install Script",
         )
         if not filepath:
@@ -1576,11 +1638,10 @@ class AppListWindow(ctk.CTk):
     def _export_removal(self):
         if not self._ensure_exportable_rows():
             return
-        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         filepath = filedialog.asksaveasfilename(
             defaultextension=".ps1",
             filetypes=[("PowerShell Scripts", "*.ps1"), ("All Files", "*.*")],
-            initialfile=f"AppList_Removal_{timestamp}.ps1",
+            initialfile=export_filename("AppList_Removal", ".ps1", self.shown_scan),
             title="Export Removal / Disable Script",
         )
         if not filepath:
@@ -1603,11 +1664,10 @@ class AppListWindow(ctk.CTk):
     def _export_bundle(self):
         if not self._ensure_exportable_rows():
             return
-        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         filepath = filedialog.asksaveasfilename(
             defaultextension=".zip",
             filetypes=[("Zip Files", "*.zip"), ("All Files", "*.*")],
-            initialfile=f"AppList_Restore_{timestamp}.zip",
+            initialfile=export_filename("AppList_Restore", ".zip", self.shown_scan),
             title="Export Restore Bundle",
         )
         if not filepath:
@@ -1874,7 +1934,7 @@ class AppListWindow(ctk.CTk):
             return
         lines = []
         for d in self.scan_diagnostics:
-            status_icon = {"ok": "✓", "skipped": "—", "warning": "⚠", "failed": "✗"}.get(d.status, "?")
+            status_icon = {"ok": "✓", "skipped": "—", "cancelled": "—", "warning": "⚠", "failed": "✗"}.get(d.status, "?")
             line = f"{status_icon} {d.source}: {d.status}"
             if d.row_count:
                 line += f" ({d.row_count} rows)"
@@ -1885,7 +1945,7 @@ class AppListWindow(ctk.CTk):
                 lines.append(f"    {w}")
         messagebox.showinfo("Scan Diagnostics", "\n".join(lines))
 
-    def _save_scan_log(self):
+    def _save_scan_log(self, result: ScanResult):
         try:
             appdata = os.environ.get("APPDATA", "")
             if not appdata:
@@ -1894,9 +1954,10 @@ class AppListWindow(ctk.CTk):
             os.makedirs(log_dir, exist_ok=True)
             log_path = os.path.join(log_dir, "last_scan.json")
             log_data = {
-                "generated": datetime.now().isoformat(),
-                "application_count": len(self.applications),
-                "diagnostics": [d.to_dict() for d in self.scan_diagnostics],
+                "generated": result.finished.isoformat(),
+                "complete": result.complete,
+                "application_count": len(result.applications),
+                "diagnostics": [d.to_dict() for d in result.diagnostics],
             }
             with open(log_path, "w", encoding="utf-8") as f:
                 json.dump(log_data, f, indent=2, ensure_ascii=False)
@@ -1990,7 +2051,12 @@ class AppListWindow(ctk.CTk):
         self._open_location()
 
     def _on_close(self):
-        if self.scanner:
-            self.scanner.cancel()
         self._cancel_filter_debounce()
+        if self._scan_poll_id is not None:
+            self.after_cancel(self._scan_poll_id)
+        if self.is_scanning:
+            # Give a running command time to be stopped, or it outlives the window.
+            self.scanner.cancel()
+            self.withdraw()
+            self.scan_thread.join(SCAN_CLOSE_SECONDS)
         self.destroy()

@@ -106,7 +106,7 @@ Or double-click `AppList.py` in Windows Explorer after dependencies are installe
 ## Usage
 
 1. Launch the application
-2. Click **Scan System** to begin comprehensive scanning
+2. Click **Scan System** to begin comprehensive scanning. If you cancel, the last full scan stays on screen and you can switch to the partial rows
 3. Use search and filters to narrow the inventory
 4. Click column headers to sort
 5. Right-click any item for context menu actions

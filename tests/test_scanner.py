@@ -9,8 +9,8 @@ from pathlib import Path
 from unittest import mock
 
 import applist.scanner as scanner_module
-from applist.models import Application
-from applist.scanner import ApplicationScanner
+from applist.models import Application, ScanDiagnostic, ScanResult
+from applist.scanner import ApplicationScanner, keep_known_winget_ids
 
 
 class FakeKey:
@@ -685,6 +685,104 @@ class ScannerTests(unittest.TestCase):
 
             warning.assert_called_once()
             self.assertIn("time limit", warning.call_args.args[0])
+
+
+class ScanResultTests(unittest.TestCase):
+    def _scanner(self, **steps):
+        """A scanner whose collectors all find nothing unless steps says otherwise."""
+        scanner = ApplicationScanner()
+        for name in (
+            "scan_registry", "scan_store_apps", "scan_program_files", "scan_chocolatey", "scan_scoop", "scan_pip",
+            "scan_startup_items", "scan_portable_apps", "scan_drivers", "scan_windows_features", "scan_wsl_distros",
+            "scan_services", "scan_scheduled_tasks", "scan_provisioned_packages",
+        ):
+            setattr(scanner, name, steps.get(name, list))
+        return scanner
+
+    def test_cancelled_scan_keeps_its_rows_and_lists_every_source(self):
+        def registry():
+            return [Application(name="Alpha")]
+
+        def store():
+            scanner.cancel()
+            return [Application(name="Beta")]
+
+        scanner = self._scanner(scan_registry=registry, scan_store_apps=store)
+        result = scanner.scan()
+
+        self.assertFalse(result.complete)
+        self.assertEqual(result.problem, "The scan was cancelled")
+        self.assertEqual([app.name for app in result.applications], ["Alpha", "Beta"])
+        states = [(diagnostic.source, diagnostic.status) for diagnostic in result.diagnostics]
+        self.assertEqual(states[:4], [
+            ("Scan", "cancelled"), ("Windows Registry", "ok"), ("Microsoft Store", "cancelled"),
+            ("Program Files", "cancelled"),
+        ])
+        self.assertEqual([source for source, _ in states[1:]], list(ApplicationScanner.SCAN_STAGES))
+        self.assertEqual({status for _, status in states[3:]}, {"cancelled"})
+
+    def test_cancel_before_the_thread_starts_still_counts(self):
+        registry = mock.Mock(return_value=[Application(name="Alpha")])
+        scanner = self._scanner(scan_registry=registry)
+        scanner.cancel()
+
+        result = scanner.scan()
+
+        registry.assert_not_called()
+        self.assertEqual(result.problem, "The scan was cancelled")
+
+    def test_failed_scan_keeps_what_it_found(self):
+        scanner = self._scanner(scan_registry=lambda: [Application(name="Alpha")])
+        with mock.patch.object(scanner, "_apply_package_manager_consistency", side_effect=RuntimeError("boom")):
+            result = scanner.scan(skip_network=True, skip_hashing=True, skip_last_used=True)
+
+        self.assertEqual(result.problem, "The scan failed: boom")
+        self.assertEqual([app.name for app in result.applications], ["Alpha"])
+        self.assertEqual((result.diagnostics[0].source, result.diagnostics[0].status), ("Scan", "failed"))
+
+    def test_cancelling_a_hash_saves_the_finished_ones(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict("os.environ", {"APPDATA": tmp}):
+            paths = [Path(tmp) / f"{name}.exe" for name in ("one", "two")]
+            for path in paths:
+                path.write_bytes(b"MZ" * 10)
+            scanner = ApplicationScanner()
+            scanner.applications = [Application(name=path.stem) for path in paths]
+            hash_file = scanner._hash_file_sha256
+
+            def cancel_during_the_second(path):
+                if path.endswith("two.exe"):
+                    scanner.cancel()
+                return hash_file(path)
+
+            with mock.patch.object(scanner, "_find_primary_executable", side_effect=[str(path) for path in paths]), \
+                    mock.patch.object(scanner, "_hash_file_sha256", side_effect=cancel_during_the_second):
+                scanner._apply_virustotal_hashes()
+            cache = json.loads((Path(tmp) / "AppList" / "wingetlist-sha-cache.json").read_text(encoding="utf-8"))
+
+        self.assertTrue(scanner.applications[0].sha256_hash)
+        self.assertEqual(scanner.applications[1].sha256_hash, "")
+        self.assertEqual([Path(path).name for path in cache], ["one.exe"])
+
+    def test_winget_outage_keeps_the_ids_from_the_last_scan(self):
+        def rows(winget_id=""):
+            return [
+                Application(name="Alpha", uninstall_registry_key="HKLM\\Alpha", winget_id=winget_id),
+                Application(name="New", uninstall_registry_key="HKLM\\New"),
+            ]
+
+        def scan(apps, status="warning"):
+            return ScanResult(apps, [ScanDiagnostic("winget", status)])
+
+        previous = scan(rows("Acme.Alpha"), "ok")
+        outage = scan(rows())
+        self.assertEqual(keep_known_winget_ids(outage, previous), 1)
+        self.assertEqual([app.winget_id for app in outage.applications], ["Acme.Alpha", ""])
+        self.assertIn("1 winget IDs were kept", outage.diagnostics[0].warnings[0])
+
+        working = scan([*rows(), Application(name="Gamma", winget_id="Acme.Gamma")])
+        self.assertEqual(keep_known_winget_ids(working, previous), 0)
+        self.assertEqual(keep_known_winget_ids(scan(rows(), "skipped"), previous), 0)
+        self.assertEqual(keep_known_winget_ids(scan(rows()), None), 0)
 
 
 if __name__ == "__main__":

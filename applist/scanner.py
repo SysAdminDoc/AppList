@@ -16,10 +16,11 @@ from pathlib import Path
 from time import monotonic
 from typing import Callable, Dict, List, Optional, Tuple
 
-from .models import Application, ScanDiagnostic
-from .commands import ps_quote
+from .models import Application, ScanDiagnostic, ScanResult
+from .commands import ps_quote, winget_source
 from .constants import (
     REGISTRY_PATHS,
+    SCAN_SOURCES,
     OEM_BLOATWARE_PUBLISHERS,
     OEM_BLOATWARE_NAME_PATTERNS,
     STARTUP_HIGH_IMPACT,
@@ -55,25 +56,40 @@ class ScanCommandCancelled(subprocess.SubprocessError):
     """Raised when a collector command is stopped by the user."""
 
 
+def keep_known_winget_ids(result: ScanResult, previous: Optional[ScanResult]) -> int:
+    """Reuse the last scan's winget IDs when winget comes back empty-handed.
+
+    A winget outage or one broken package can make it list nothing at all.
+    """
+    diagnostic = next((d for d in result.diagnostics if d.source == SCAN_SOURCES["winget"]), None)
+    if previous is None or diagnostic is None or diagnostic.status in {"skipped", "cancelled"}:
+        return 0
+    if any(winget_source(app) for app in result.applications):
+        return 0
+
+    known = {app.identity_key: app.winget_id for app in previous.applications if winget_source(app)}
+    kept = 0
+    for app in result.applications:
+        if not app.winget_id and app.identity_key in known:
+            app.winget_id = known[app.identity_key]
+            kept += 1
+    if kept:
+        diagnostic.status = "warning"
+        diagnostic.warnings.append(
+            f"winget listed no packages, so {kept} winget IDs were kept from the scan before this one."
+        )
+    return kept
+
+
 class ApplicationScanner:
-    """Core engine for scanning installed applications from multiple sources."""
+    """Core engine for scanning installed applications from multiple sources.
+
+    Make a new scanner for each scan. Once cancelled it stays cancelled, so a
+    cancel that arrives before the scan thread starts still counts.
+    """
 
     SCAN_STAGES = (
-        "Windows Registry",
-        "Microsoft Store",
-        "Program Files",
-        "Chocolatey",
-        "Scoop",
-        "Python (pip)",
-        "Startup Items",
-        "Portable Apps",
-        "Drivers",
-        "Windows Features",
-        "WSL Distros",
-        "Services",
-        "Scheduled Tasks",
-        "Provisioned Packages",
-        "winget",
+        *SCAN_SOURCES.values(),
         "Last-used activity",
         "Executable hashing",
         "Directory size measurement",
@@ -272,7 +288,9 @@ class ApplicationScanner:
             self._active_diagnostic = previous_diagnostic
 
         diagnostic.row_count = len(rows)
-        if diagnostic.status == "running":
+        if self._cancelled:
+            diagnostic.status = "cancelled"
+        elif diagnostic.status == "running":
             diagnostic.status = "warning" if diagnostic.warnings else "ok"
         return rows
 
@@ -1081,6 +1099,8 @@ class ApplicationScanner:
         digest = hashlib.sha256()
         with open(filepath, "rb") as f:
             for chunk in iter(lambda: f.read(1024 * 1024), b""):
+                if self._cancelled:
+                    return ""
                 digest.update(chunk)
         return digest.hexdigest()
 
@@ -1104,6 +1124,8 @@ class ApplicationScanner:
             sha256_hash = self._hash_file_sha256(resolved)
         except OSError as e:
             self._log_warning(f"Could not hash {resolved}: {e}")
+            return "", False
+        if not sha256_hash:
             return "", False
 
         cache[resolved] = {
@@ -1206,6 +1228,8 @@ class ApplicationScanner:
                 continue
 
             sha256_hash, changed = self._get_cached_sha256(executable_path, cache)
+            if self._cancelled:
+                break
             if not sha256_hash:
                 failures += 1
                 continue
@@ -2007,6 +2031,28 @@ class ApplicationScanner:
             self._log_warning(f"winget pin list failed: {e}")
         return pin_map
 
+    def scan(self, *args, **kwargs) -> ScanResult:
+        """Run scan_all, keeping what it found even when it's cancelled or fails."""
+        problem = ""
+        try:
+            self.scan_all(*args, **kwargs)
+        except Exception as e:
+            problem = f"The scan failed: {e}"
+        if self._cancelled:
+            problem = "The scan was cancelled"
+        diagnostics = self.scan_diagnostics
+        if problem:
+            diagnostics = [
+                ScanDiagnostic(
+                    source="Scan",
+                    status="cancelled" if self._cancelled else "failed",
+                    row_count=len(self.applications),
+                    warnings=[f"{problem}. This inventory is partial."],
+                ),
+                *diagnostics,
+            ]
+        return ScanResult(self.applications, diagnostics, problem)
+
     def scan_all(
         self,
         include_sources: Optional[set] = None,
@@ -2016,10 +2062,8 @@ class ApplicationScanner:
         skip_last_used: bool = False,
     ) -> List[Application]:
         """Perform comprehensive scan of all sources."""
-        self._cancelled = False
         self.applications = []
         self.scan_diagnostics = []
-        self.seen_apps = set()
         self._active_diagnostic = None
         self._scan_stage_total = len(self.SCAN_STAGES)
         self._scan_stage_index = 0
@@ -2027,151 +2071,44 @@ class ApplicationScanner:
         def source_enabled(source: str) -> bool:
             return include_sources is None or source in include_sources
 
-        def add_source(source_key: str, source_name: str, label: str, scanner: Callable[[], List[Application]]):
+        def run_stage(
+            enabled: bool, source: str, label: str, step: Callable[[], List[Application]]
+        ) -> List[Application]:
             stage_status = self._next_stage(label)
-            if source_enabled(source_key):
-                # Each collector owns its own duplicate namespace. Keeping
-                # this set global caused a source scanned earlier to hide a
-                # same-name application from a later source.
-                self.seen_apps = set()
-                self._update_status(stage_status)
-                rows = self._run_diagnostic_step(source_name, scanner)
-                self.applications.extend(rows)
-                return
-            self._update_status(f"{stage_status} (skipped)")
-            self._record_skipped_source(source_name)
+            if self._cancelled:
+                # List what a cancelled scan never got to.
+                self.scan_diagnostics.append(ScanDiagnostic(source=source, status="cancelled"))
+                return []
+            if not enabled:
+                self._update_status(f"{stage_status} (skipped)")
+                self._record_skipped_source(source)
+                return []
+            # Each collector owns its own duplicate namespace. Keeping
+            # this set global caused a source scanned earlier to hide a
+            # same-name application from a later source.
+            self.seen_apps = set()
+            self._update_status(stage_status)
+            return self._run_diagnostic_step(source, step)
 
-        # Scan registry (primary source)
-        add_source(
-            "registry",
-            "Windows Registry",
-            "Scanning Windows Registry...",
-            self.scan_registry,
-        )
-        if self._cancelled:
-            return self.applications
-
-        # Scan Store apps
-        add_source(
-            "store",
-            "Microsoft Store",
-            "Scanning Microsoft Store apps...",
-            self.scan_store_apps,
-        )
-        if self._cancelled:
-            return self.applications
-
-        # Scan Program Files
-        add_source(
-            "program_files",
-            "Program Files",
-            "Scanning Program Files...",
-            self.scan_program_files,
-        )
-        if self._cancelled:
-            return self.applications
-
-        # Scan Chocolatey packages
-        add_source(
-            "chocolatey",
-            "Chocolatey",
-            "Scanning Chocolatey packages...",
-            self.scan_chocolatey,
-        )
-        if self._cancelled:
-            return self.applications
-
-        # Scan Scoop packages
-        add_source(
-            "scoop",
-            "Scoop",
-            "Scanning Scoop packages...",
-            self.scan_scoop,
-        )
-        if self._cancelled:
-            return self.applications
-
-        # Scan pip packages
-        add_source(
-            "pip",
-            "Python (pip)",
-            "Scanning Python (pip) packages...",
-            self.scan_pip,
-        )
-        if self._cancelled:
-            return self.applications
-
-        add_source(
-            "startup",
-            "Startup Items",
-            "Scanning startup items...",
-            self.scan_startup_items,
-        )
-        if self._cancelled:
-            return self.applications
-
-        add_source(
-            "portable",
-            "Portable Apps",
-            "Scanning portable applications...",
-            self.scan_portable_apps,
-        )
-        if self._cancelled:
-            return self.applications
-
-        add_source(
-            "drivers",
-            "Drivers",
-            "Scanning installed drivers...",
-            self.scan_drivers,
-        )
-        if self._cancelled:
-            return self.applications
-
-        add_source(
-            "features",
-            "Windows Features",
-            "Scanning Windows optional features...",
-            self.scan_windows_features,
-        )
-        if self._cancelled:
-            return self.applications
-
-        add_source(
-            "wsl",
-            "WSL Distros",
-            "Scanning WSL distributions...",
-            self.scan_wsl_distros,
-        )
-        if self._cancelled:
-            return self.applications
-
-        add_source(
-            "services",
-            "Services",
-            "Scanning Windows services...",
-            self.scan_services,
-        )
-        if self._cancelled:
-            return self.applications
-
-        add_source(
-            "scheduled_tasks",
-            "Scheduled Tasks",
-            "Scanning scheduled tasks...",
-            self.scan_scheduled_tasks,
-        )
-        if self._cancelled:
-            return self.applications
-
-        add_source(
-            "provisioned",
-            "Provisioned Packages",
-            "Scanning provisioned packages...",
-            self.scan_provisioned_packages,
-        )
-        if self._cancelled:
-            return self.applications
+        for source_key, label, scanner in (
+            ("registry", "Scanning Windows Registry...", self.scan_registry),
+            ("store", "Scanning Microsoft Store apps...", self.scan_store_apps),
+            ("program_files", "Scanning Program Files...", self.scan_program_files),
+            ("chocolatey", "Scanning Chocolatey packages...", self.scan_chocolatey),
+            ("scoop", "Scanning Scoop packages...", self.scan_scoop),
+            ("pip", "Scanning Python (pip) packages...", self.scan_pip),
+            ("startup", "Scanning startup items...", self.scan_startup_items),
+            ("portable", "Scanning portable applications...", self.scan_portable_apps),
+            ("drivers", "Scanning installed drivers...", self.scan_drivers),
+            ("features", "Scanning Windows optional features...", self.scan_windows_features),
+            ("wsl", "Scanning WSL distributions...", self.scan_wsl_distros),
+            ("services", "Scanning Windows services...", self.scan_services),
+            ("scheduled_tasks", "Scanning scheduled tasks...", self.scan_scheduled_tasks),
+            ("provisioned", "Scanning provisioned packages...", self.scan_provisioned_packages),
+        ):
+            self.applications.extend(
+                run_stage(source_enabled(source_key), SCAN_SOURCES[source_key], label, scanner)
+            )
 
         # Cross-reference with winget for package IDs and upgrade status
         def scan_winget_cross_reference() -> List[Application]:
@@ -2231,18 +2168,6 @@ class ApplicationScanner:
 
             return [app for app in self.applications if app.winget_id]
 
-        winget_stage = self._next_stage("Cross-referencing with winget...")
-        if skip_network:
-            self._update_status(f"{winget_stage} (skipped)")
-            self._record_skipped_source("winget")
-        elif source_enabled("winget"):
-            self.seen_apps = set()
-            self._update_status(winget_stage)
-            self._run_diagnostic_step("winget", scan_winget_cross_reference)
-        else:
-            self._update_status(f"{winget_stage} (skipped)")
-            self._record_skipped_source("winget")
-
         def scan_last_used() -> List[Application]:
             self._apply_last_used_dates()
             return [app for app in self.applications if app.last_used_date]
@@ -2251,21 +2176,19 @@ class ApplicationScanner:
             self._apply_virustotal_hashes()
             return [app for app in self.applications if app.sha256_hash]
 
-        last_used_stage = self._next_stage("Reading last-used activity...")
-        if skip_last_used:
-            self._update_status(f"{last_used_stage} (skipped)")
-            self._record_skipped_source("Last-used activity")
-        else:
-            self._update_status(last_used_stage)
-            self._run_diagnostic_step("Last-used activity", scan_last_used)
+        def measure_sizes() -> List[Application]:
+            self._apply_measured_sizes()
+            return [app for app in self.applications if app.measured_size]
 
-        hashing_stage = self._next_stage("Hashing executable files...")
-        if skip_hashing:
-            self._update_status(f"{hashing_stage} (skipped)")
-            self._record_skipped_source("Executable hashing")
-        else:
-            self._update_status(hashing_stage)
-            self._run_diagnostic_step("Executable hashing", scan_virustotal_hashes)
+        run_stage(
+            source_enabled("winget") and not skip_network,
+            SCAN_SOURCES["winget"], "Cross-referencing with winget...", scan_winget_cross_reference,
+        )
+        run_stage(not skip_last_used, "Last-used activity", "Reading last-used activity...", scan_last_used)
+        run_stage(not skip_hashing, "Executable hashing", "Hashing executable files...", scan_virustotal_hashes)
+        run_stage(True, "Directory size measurement", "Measuring installed directory sizes...", measure_sizes)
+        if self._cancelled:
+            return self.applications
 
         # Ghost entry detection: flag apps whose install location doesn't exist
         for app in self.applications:
@@ -2273,15 +2196,6 @@ class ApplicationScanner:
                 app.ghost = True
 
         self._apply_package_manager_consistency()
-
-        def measure_sizes() -> List[Application]:
-            self._apply_measured_sizes()
-            return [app for app in self.applications if app.measured_size]
-
-        size_stage = self._next_stage("Measuring installed directory sizes...")
-        self._update_status(size_stage)
-        self._run_diagnostic_step("Directory size measurement", measure_sizes)
-
         self._apply_bloatware_flags()
         self._apply_pinned_locations()
         self._apply_startup_impact()
