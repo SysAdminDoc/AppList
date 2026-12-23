@@ -17,7 +17,7 @@ from time import monotonic
 from typing import Callable, Dict, List, Optional, Tuple
 
 from .models import Application, ScanDiagnostic, ScanResult
-from .commands import ps_quote, winget_source
+from .commands import ps_quote, system_path, winget_source
 from .constants import (
     REGISTRY_PATHS,
     SCAN_SOURCES,
@@ -50,6 +50,37 @@ DIRECTORY_SIZE_MAX_SECONDS = 2.0
 COMMAND_STDOUT_LIMIT = 8 * 1024 * 1024
 COMMAND_STDERR_LIMIT = 64 * 1024
 COMMAND_POLL_SECONDS = 0.05
+
+
+# Windows' own tools only ever start from System32.
+_SYSTEM_PROGRAMS = {
+    "powershell": ("WindowsPowerShell", "v1.0", "powershell.exe"),
+    "pnputil": ("pnputil.exe",),
+    "wsl": ("wsl.exe",),
+}
+
+
+def find_program(name: str) -> Optional[str]:
+    """Return a program's full path, or None when it isn't installed.
+
+    A plain shutil.which looks in the current folder first, so a winget.exe
+    sitting next to AppList.exe in Downloads would run instead of the real one.
+    """
+    if name in _SYSTEM_PROGRAMS:
+        path = system_path(*_SYSTEM_PROGRAMS[name])
+        return path if os.path.isfile(path) else None
+    if os.path.basename(name) != name:
+        return None
+    folders = [folder.strip('" ') for folder in os.environ.get("PATH", "").split(os.pathsep)]
+    # Where winget and other Store programs are, even when PATH lost it.
+    folders.append(os.path.join(os.environ.get("LOCALAPPDATA", ""), "Microsoft", "WindowsApps"))
+    for folder in folders:
+        # Anything relative depends on the current folder.
+        if os.path.splitdrive(folder)[0] and os.path.isabs(folder):
+            path = shutil.which(os.path.join(folder, name))
+            if path:
+                return path
+    return None
 
 
 class ScanCommandCancelled(subprocess.SubprocessError):
@@ -163,10 +194,8 @@ class ApplicationScanner:
             raise ValueError("Command cannot be empty")
 
         arguments = [str(argument) for argument in command]
-        executable = arguments[0]
-        if not os.path.dirname(executable):
-            executable = shutil.which(executable) or executable
-        if not os.path.isfile(executable) and not shutil.which(executable):
+        executable = arguments[0] if os.path.isabs(arguments[0]) else find_program(arguments[0])
+        if not executable or not os.path.exists(executable):
             raise FileNotFoundError(f"Executable not found: {arguments[0]}")
         arguments[0] = executable
 
@@ -190,6 +219,8 @@ class ApplicationScanner:
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             shell=False,
+            # The current folder is another place a program looks for its files.
+            cwd=system_path(),
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
         stdout_thread = threading.Thread(
@@ -1654,7 +1685,7 @@ class ApplicationScanner:
         if not getattr(sys, "frozen", False):
             return sys.executable
         for candidate in ("py", "python3", "python"):
-            path = shutil.which(candidate)
+            path = find_program(candidate)
             if path:
                 return path
         return None

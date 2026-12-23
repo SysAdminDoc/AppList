@@ -18,7 +18,7 @@ import customtkinter as ctk
 
 from . import APP_NAME, APP_VERSION, APP_SUBTITLE
 from .bundles import WINGET_IMPORT_OPTIONS, describe_coverage
-from .commands import launchable_uninstall
+from .commands import launchable_uninstall, system_path, windows_path
 from .constants import (
     APP_TYPES,
     COLORS,
@@ -1706,7 +1706,7 @@ class AppListWindow(ctk.CTk):
         try:
             process = subprocess.Popen(
                 command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=errors,
-                creationflags=subprocess.CREATE_NO_WINDOW,
+                cwd=system_path(), creationflags=subprocess.CREATE_NO_WINDOW,
             )
         except OSError as e:
             errors.close()
@@ -1826,7 +1826,9 @@ class AppListWindow(ctk.CTk):
     def _open_location(self):
         app = self._get_selected_app()
         if app and app.install_location and os.path.exists(app.install_location):
-            os.startfile(app.install_location)
+            # Opening a file would run it, and so would a folder with a program of the same name beside it.
+            folder = app.install_location if os.path.isdir(app.install_location) else os.path.dirname(app.install_location)
+            os.startfile(os.path.join(folder, ""))
             self._update_status(f"Opened install location for {app.name}.")
         else:
             messagebox.showinfo("Not Available", "Install location not available or does not exist.")
@@ -1853,15 +1855,16 @@ class AppListWindow(ctk.CTk):
         reg_key = app.uninstall_registry_key
         try:
             if winreg:
-                with winreg.OpenKey(
+                with winreg.CreateKeyEx(
                     winreg.HKEY_CURRENT_USER,
                     r"Software\Microsoft\Windows\CurrentVersion\Applets\Regedit",
                     0, winreg.KEY_SET_VALUE,
                 ) as key:
                     winreg.SetValueEx(key, "LastKey", 0, winreg.REG_SZ, reg_key)
-            subprocess.Popen(["regedit.exe"], creationflags=subprocess.CREATE_NO_WINDOW)
+            # Regedit needs admin rights, which only the shell can ask for.
+            os.startfile(windows_path("regedit.exe"), cwd=system_path())
             self._update_status(f"Opened registry key for {app.name}.")
-        except (OSError, PermissionError, subprocess.SubprocessError):
+        except OSError:
             self.clipboard_clear()
             self.clipboard_append(reg_key)
             self._update_status("Registry key copied to clipboard.")

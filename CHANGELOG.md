@@ -19,6 +19,9 @@ All notable changes to AppList will be documented in this file.
 - The PowerShell install script gets the newest version of each winget package. Add `--exact-versions` for the versions you had.
 
 ### Fixed
+- A program with the same name as a Windows tool, sitting in the folder you start AppList from, no longer runs during a scan. That covers PowerShell, winget, pip and the rest. Downloads folders are where this could have hurt.
+- Opening an install location never starts a program. Some apps record their .exe there instead of their folder.
+- "Open Registry Key in Regedit" works without running AppList as administrator. Windows asks for permission the usual way.
 - Every button fits in the window. Restore Bundle, Diagnostics, Baseline, Compare and Columns used to sit past the right edge, even at the default size.
 - The Service, Scheduled Task and Provisioned Package filters work. They showed every row before.
 - The scan keeps its phase number on screen, and the percentage follows it. Measuring folder sizes, usually the longest part, used to sit still.

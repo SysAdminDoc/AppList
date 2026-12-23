@@ -1,6 +1,8 @@
 import json
 import hashlib
 import io
+import os
+import shutil
 import struct
 import tempfile
 import unittest
@@ -723,6 +725,72 @@ class ScannerTests(unittest.TestCase):
 
             warning.assert_called_once()
             self.assertIn("time limit", warning.call_args.args[0])
+
+
+class ProgramLookupTests(unittest.TestCase):
+    """A program in the folder AppList was started from must never run."""
+    SYSTEM32 = Path(os.environ["SystemRoot"]) / "System32"
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name).resolve()
+        self.current, self.real = self.root / "Downloads", self.root / "real"
+        self.current.mkdir()
+        self.real.mkdir()
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(self.current)
+        # The plant and the real program print different things.
+        for name in ("powershell", "pnputil", "wsl", "winget", "pwsh", "py"):
+            shutil.copy(self.SYSTEM32 / "whoami.exe", self.current / f"{name}.exe")
+        self.enterContext(mock.patch.dict("os.environ", {
+            "PATH": os.pathsep.join((".", "", "Downloads", r"\Downloads", str(self.real))),
+            "LOCALAPPDATA": str(self.root),
+        }))
+        # Unset, as on a normal PC, Windows looks in the current folder first.
+        os.environ.pop("NoDefaultCurrentDirectoryInExePath", None)
+
+    def test_the_planted_copies_would_run_from_a_plain_lookup(self):
+        for name in ("powershell", "winget"):
+            self.assertEqual(Path(shutil.which(name)).resolve(), self.current / f"{name}.exe")
+
+    def test_windows_tools_start_from_system32(self):
+        result = ApplicationScanner()._run_command(
+            ["powershell", "-NoProfile", "-Command", "'real'; (Get-Location).Path"], timeout=60
+        )
+
+        self.assertEqual(result.stdout.split(), ["real", str(self.SYSTEM32)])
+        for name in ("powershell", "pnputil", "wsl"):
+            with self.subTest(name=name):
+                self.assertTrue(
+                    scanner_module.find_program(name).lower().startswith(str(self.SYSTEM32).lower())
+                )
+
+    def test_winget_comes_from_path_and_not_the_current_folder(self):
+        shutil.copy(self.SYSTEM32 / "hostname.exe", self.real / "winget.exe")
+
+        result = ApplicationScanner()._run_command(["winget"], timeout=60)
+
+        self.assertEqual(scanner_module.find_program("winget").lower(), str(self.real / "winget.exe").lower())
+        self.assertEqual(result.returncode, 0)
+        self.assertNotIn("\\", result.stdout)  # whoami prints computer\user
+
+    def test_store_programs_are_found_when_path_lost_them(self):
+        aliases = self.root / "Microsoft" / "WindowsApps"
+        aliases.mkdir(parents=True)
+        (aliases / "winget.exe").write_bytes(b"MZ")
+
+        self.assertEqual(scanner_module.find_program("winget").lower(), str(aliases / "winget.exe").lower())
+
+    def test_a_program_that_is_only_planted_counts_as_missing(self):
+        scanner = ApplicationScanner()
+        with mock.patch.object(scanner_module.subprocess, "Popen") as popen:
+            for command in ("winget", "pwsh", r".\winget.exe", r"..\Downloads\winget.exe"):
+                with self.subTest(command=command), self.assertRaises(FileNotFoundError):
+                    scanner._run_command([command], timeout=1)
+            popen.assert_not_called()
+        with mock.patch.object(scanner_module.sys, "frozen", True, create=True):
+            self.assertIsNone(scanner._find_pip_interpreter())
 
 
 class ScanResultTests(unittest.TestCase):

@@ -258,9 +258,30 @@ class UninstallTests(unittest.TestCase):
                     callback(*args)
 
                 self.assertTrue(popen.call_args.args[0][0].lower().endswith(r"\system32\msiexec.exe"))
+                self.assertTrue(popen.call_args.kwargs["cwd"].lower().endswith(r"\system32"))
                 self.assertIn(expected, window.statuses[-1])
                 self.assertEqual(window.scheduled, [])
                 box.showerror.assert_not_called()
+
+    def test_opening_a_location_never_starts_the_program_recorded_there(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            program = Path(tmp) / "tool.exe"
+            program.write_bytes(b"MZ")
+            for location in (tmp, str(program)):
+                with self.subTest(location=location), mock.patch("applist.ui.os.startfile") as start:
+                    AppListWindow._open_location(self._window(Application(name="Tool", install_location=location)))
+                    # The trailing separator keeps Windows from trying "<folder>.exe" too.
+                    start.assert_called_once_with(tmp + "\\")
+
+    def test_regedit_opens_through_the_shell_by_full_path(self):
+        window = self._window(Application(name="Tool", uninstall_registry_key=r"HKEY_CURRENT_USER\Software\Tool"))
+        with mock.patch("applist.ui.os.startfile") as start, mock.patch("applist.ui.winreg") as registry, \
+                mock.patch("applist.ui.subprocess.Popen") as popen:
+            AppListWindow._open_registry_key(window)
+
+        popen.assert_not_called()
+        self.assertRegex(start.call_args.args[0].lower(), r"^[a-z]:\\[^\\]+\\regedit\.exe$")
+        self.assertEqual(registry.SetValueEx.call_args.args[-1], r"HKEY_CURRENT_USER\Software\Tool")
 
     def test_failed_uninstall_shows_the_exit_code_and_reason(self):
         window = self._window(None)

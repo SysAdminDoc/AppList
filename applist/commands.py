@@ -350,8 +350,12 @@ def install_action(app: Application, exact_versions: bool = False) -> ScriptActi
     return ScriptAction(note=f"Manual: {details}")
 
 
-def _system_executable(*parts: str) -> str:
-    return os.path.join(os.environ.get("SystemRoot") or r"C:\Windows", "System32", *parts)
+def windows_path(*parts: str) -> str:
+    return os.path.join(os.environ.get("SystemRoot") or r"C:\Windows", *parts)
+
+
+def system_path(*parts: str) -> str:
+    return windows_path("System32", *parts)
 
 
 def launchable_uninstall(app: Application) -> List[str]:
@@ -365,7 +369,7 @@ def launchable_uninstall(app: Application) -> List[str]:
         package = appx_package_full_name(app.uninstall_command)
         if package:
             return [
-                _system_executable("WindowsPowerShell", "v1.0", "powershell.exe"),
+                system_path("WindowsPowerShell", "v1.0", "powershell.exe"),
                 "-NoProfile",
                 "-NonInteractive",
                 "-Command",
@@ -376,7 +380,7 @@ def launchable_uninstall(app: Application) -> List[str]:
         return []
     product_code = msi_product_code(app.uninstall_command)
     if product_code:
-        return [_system_executable("msiexec.exe"), f"/X{product_code}"]
+        return [system_path("msiexec.exe"), f"/X{product_code}"]
     return []
 
 
