@@ -289,6 +289,64 @@ class ExportTests(unittest.TestCase):
             with self.subTest(other=other), self.assertRaisesRegex(ValueError, "new.json isn't an AppList JSON export"):
                 self._diff({"applications": []}, other)
 
+    @staticmethod
+    def _msi(version, product, code="{C0DE}", name="Contoso Agent", source="HKLM64", **fields):
+        return {
+            "name": name, "publisher": "Contoso", "version": version, "source": source, "architecture": "64-bit",
+            "uninstall_registry_key": rf"HKEY_LOCAL_MACHINE\Uninstall\{product}", "upgrade_code": code, **fields,
+        }
+
+    def _changes(self, old, new):
+        diff = self._diff({"applications": old}, {"applications": new})
+        return (
+            [record["version"] for record in diff["added"]],
+            [record["version"] for record in diff["removed"]],
+            [(change["old_version"], change["new_version"], change["matched_by"]) for change in diff["version_changed"]],
+        )
+
+    def test_an_updated_msi_is_a_version_change(self):
+        for case, old, new, expected in (
+            ("renamed", self._msi("1.0", "{A}", name="Contoso 1"), self._msi("2.0", "{B}", name="Contoso 2"), "upgrade code"),
+            ("moved to 64-bit", self._msi("1.0", "{A}", source="HKLM32"), self._msi("2.0", "{B}"), "upgrade code"),
+            ("old snapshot", self._msi("1.0", "{A}", code=""), self._msi("2.0", "{B}"), "name and publisher"),
+            ("same key", self._msi("1.0", "{A}"), self._msi("2.0", "{A}"), "identity"),
+        ):
+            with self.subTest(case):
+                self.assertEqual(self._changes([old], [new]), ([], [], [("1.0", "2.0", expected)]))
+
+    def test_updates_of_32_and_64_bit_copies_stay_apart(self):
+        old = [self._msi("1.0", "{A}"), self._msi("1.1", "{B}", source="HKLM32")]
+        new = [self._msi("2.0", "{C}"), self._msi("2.1", "{D}", source="HKLM32")]
+        added, removed, changed = self._changes(old, new)
+        self.assertEqual((added, removed), ([], []))
+        self.assertCountEqual(changed, [("1.0", "2.0", "upgrade code"), ("1.1", "2.1", "upgrade code")])
+
+    def test_side_by_side_versions_never_pair(self):
+        one, two, three = self._msi("1.0", "{A}"), self._msi("2.0", "{B}"), self._msi("3.0", "{C}")
+        self.assertEqual(self._changes([one], [one, two]), (["2.0"], [], []))
+        self.assertEqual(self._changes([one], [two, three]), (["2.0", "3.0"], ["1.0"], []))
+        self.assertEqual(self._changes([one, two], [two, three]), (["3.0"], ["1.0"], []))
+        self.assertEqual(self._changes([one, two], [three]), (["3.0"], ["1.0", "2.0"], []))
+
+    def test_only_the_same_publisher_source_and_architecture_pair_by_name(self):
+        old = self._msi("1.0", "{A}", code="")
+        for change in ({"publisher": "Fabrikam"}, {"source": "HKCU"}, {"architecture": "32-bit"}, {"name": "Contoso Agents"}):
+            with self.subTest(change):
+                new = {**self._msi("2.0", "{B}", code=""), **change}
+                self.assertEqual(self._changes([old], [new]), (["2.0"], ["1.0"], []))
+
+    def test_a_reinstall_is_no_change_but_a_task_moved_is(self):
+        self.assertEqual(self._changes([self._msi("1.0", "{A}")], [self._msi("1.0", "{B}")]), ([], [], []))
+        old = self._msi("", "One", code="", source="Scheduled Task")
+        new = self._msi("", "Two", code="", source="Scheduled Task")
+        self.assertEqual(self._changes([old], [new]), ([""], [""], []))
+
+    def test_the_report_says_why_two_rows_were_matched(self):
+        diff = self._diff({"applications": [self._msi("1.0", "{A}")]}, {"applications": [self._msi("2.0", "{B}")]})
+        self.assertIn("~ Contoso Agent: 1.0 -> 2.0 (same upgrade code)", write_diff_report(diff))
+        change = diff["version_changed"][0]
+        self.assertNotEqual(change["identity_key"], change["old_identity_key"])
+
     def test_diff_uses_provenance_identity_for_same_name_rows(self):
         with tempfile.TemporaryDirectory() as tmp:
             old_path = Path(tmp) / "old.json"

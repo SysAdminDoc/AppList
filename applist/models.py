@@ -132,6 +132,7 @@ class Application:
     executable_path: str = ""
     uninstall_registry_key: str = ""
     uninstall_command: str = ""
+    upgrade_code: str = ""  # what an MSI keeps when an update gives it a new product code
     estimated_size: str = ""
     source: str = ""
     architecture: str = ""

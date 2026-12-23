@@ -24,6 +24,8 @@ All notable changes to AppList will be documented in this file.
 - The PowerShell install script gets the newest version of each winget package. Add `--exact-versions` for the versions you had.
 
 ### Fixed
+- Updating an MSI program shows as a version change in a comparison. It used to show as one app removed and another added.
+- A redacted comparison also cleans the names in its version changes.
 - Save Baseline and Compare with Baseline use every scanned app. With a search or filter on, they used to save only the rows you could see, and the next comparison listed the rest as added.
 - The comparison report shows every change. It used to stop at 2,000 characters.
 - `--diff` explains when a file isn't an AppList export.

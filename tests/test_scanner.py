@@ -33,6 +33,7 @@ class FakeWinreg:
     HKEY_CURRENT_USER = object()
     KEY_READ = 1
     KEY_WOW64_64KEY = 2
+    KEY_WOW64_32KEY = 4
 
     def __init__(self, registry):
         self.registry = registry
@@ -48,10 +49,14 @@ class FakeWinreg:
         return FakeKey("root", self.registry[path_or_subkey])
 
     def QueryInfoKey(self, key):
-        return (len(key.payload), 0, 0)
+        return (len(key.payload), len(key.payload), 0)
 
     def EnumKey(self, key, index):
         return list(key.payload.keys())[index]
+
+    def EnumValue(self, key, index):
+        name = list(key.payload.keys())[index]
+        return name, key.payload[name], None
 
     def QueryValueEx(self, key, value_name):
         if value_name not in key.payload:
@@ -62,6 +67,32 @@ class FakeWinreg:
 class ScannerTests(unittest.TestCase):
     def _filetime(self, value: datetime) -> int:
         return int((value - scanner_module.FILETIME_EPOCH).total_seconds() * 10_000_000)
+
+    def test_msi_rows_carry_their_upgrade_code(self):
+        def program(name):
+            return {"DisplayName": name, "DisplayVersion": "1.0", "UninstallString": "setup.exe"}
+
+        fake_winreg = FakeWinreg({
+            r"SOFTWARE\TestApps": {
+                "{90120000-0011-0000-0000-0000000ff1ce}": program("Contoso Office"),
+                "{11111111-2222-3333-4444-555555555555}": program("Contoso Unknown"),
+                "Contoso Tool": program("Contoso Tool"),
+            },
+            r"SOFTWARE\Microsoft\Installer\UpgradeCodes": {
+                # Windows Installer writes {12345678-90AB-CDEF-1234-567890ABCDEF} this way.
+                "87654321BA09FEDC2143658709BADCFE": {"00002109110000000000000000F01FEC": ""},
+                "not a packed code": {"Contoso Tool": ""},
+            },
+        })
+        with mock.patch.object(scanner_module, "winreg", fake_winreg), \
+                mock.patch.object(scanner_module, "REGISTRY_PATHS", [
+                    (fake_winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\TestApps", "HKLM64"),
+                ]):
+            apps = ApplicationScanner().scan_registry()
+
+        self.assertEqual({app.name: app.upgrade_code for app in apps}, {
+            "Contoso Office": "{12345678-90AB-CDEF-1234-567890ABCDEF}", "Contoso Unknown": "", "Contoso Tool": "",
+        })
 
     def test_command_runner_decodes_output_and_disables_shell(self):
         scanner = ApplicationScanner()

@@ -83,6 +83,7 @@ A Windows application inventory tool for scanning, cataloging, comparing, and ex
 
 ### Diff / Compare
 - Compare two AppList JSON snapshots and report Added, Removed, and VersionChanged entries
+- An update that gives a program a new uninstall key, as most MSI updates do, counts as a version change. AppList matches the two by the MSI's upgrade code, or by name and publisher when only one program fits
 - In the window, **Tools > Compare with File** takes one snapshot to compare with your scan, or two to compare with each other. That's how you compare two PCs
 - The report says when a scan stopped early or a source failed, because apps from there look added or removed when they aren't
 - Run from CLI: `python AppList.py --diff old.json new.json`

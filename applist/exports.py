@@ -8,6 +8,7 @@ import re
 import shutil
 import tempfile
 import zipfile
+from collections import Counter
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -762,6 +763,46 @@ def _scan_gaps(snapshot: Dict[str, Any]) -> Tuple[str, Dict[str, str]]:
     return problem, missing
 
 
+def _pair_updates(
+    removed: List[Dict[str, Any]],
+    added: List[Dict[str, Any]],
+    old_records: List[Dict[str, Any]],
+    new_records: List[Dict[str, Any]],
+) -> List[Tuple[Dict[str, Any], Dict[str, Any], str]]:
+    """Take programs out of removed and added that only changed their key, as an MSI update does.
+
+    A pair has to be the only candidate in each whole snapshot. Versions
+    installed side by side are more than one, so they stay apart.
+    """
+    def text(record: Dict[str, Any], *fields: str) -> Tuple[str, ...]:
+        return tuple(" ".join(str(record.get(name) or "").split()).casefold() for name in fields)
+
+    def by_code(record, *fields):
+        return text(record, "upgrade_code", *fields) if record.get("upgrade_code") else None
+
+    def by_name(record):
+        # Tasks and services have no version, and two of them can share a name.
+        return text(record, "name", "publisher", "source", "architecture") if record.get("version") else None
+
+    pairs = []
+    for reason, key_of in (
+        ("upgrade code", lambda record: by_code(record, "source")),
+        # A 32-bit program can become a 64-bit one in an update.
+        ("upgrade code", by_code),
+        ("name and publisher", by_name),
+    ):
+        old_counts, new_counts = (Counter(map(key_of, records)) for records in (old_records, new_records))
+        candidates = {key_of(record): record for record in added}
+        for old in list(removed):
+            key = key_of(old)
+            if key in candidates and key is not None and old_counts[key] == new_counts[key] == 1:
+                new = candidates[key]
+                removed.remove(old)
+                added.remove(new)
+                pairs.append((old, new, reason))
+    return pairs
+
+
 def diff_json_snapshots(
     old_path: str,
     new_path: str,
@@ -788,13 +829,11 @@ def diff_snapshots(
         duplicate_counts: Dict[str, int] = {}
         for record in records:
             identity = application_identity(record)
-            normalized = dict(record)
-            normalized.setdefault("identity_key", identity)
             key = identity
             if key in indexed:
                 duplicate_counts[identity] = duplicate_counts.get(identity, 0) + 1
                 key = f"{identity}:duplicate:{duplicate_counts[identity]}"
-            indexed[key] = normalized
+            indexed[key] = {**record, "identity_key": key}
         return indexed
 
     old_records = old_data["applications"]
@@ -802,30 +841,27 @@ def diff_snapshots(
     old_apps = index_snapshot(old_records)
     new_apps = index_snapshot(new_records)
 
-    added = []
-    removed = []
+    added = [app for identity, app in new_apps.items() if identity not in old_apps]
+    removed = [app for identity, app in old_apps.items() if identity not in new_apps]
+    pairs = [(old_apps[identity], app, "identity") for identity, app in new_apps.items() if identity in old_apps]
+    pairs += _pair_updates(removed, added, old_records, new_records)
+
+    # A pair with one version was only reinstalled, so there's nothing to report.
     version_changed = []
-
-    for identity, app in new_apps.items():
-        if identity not in old_apps:
-            added.append(app)
-        else:
-            old_ver = old_apps[identity].get("version", "")
-            new_ver = app.get("version", "")
-            if old_ver != new_ver and (old_ver or new_ver):
-                version_changed.append({
-                    "name": app.get("name", ""),
-                    "identity_key": identity,
-                    "publisher": app.get("publisher", ""),
-                    "old_version": old_ver,
-                    "new_version": new_ver,
-                    "app_type": app.get("app_type", ""),
-                    "source": app.get("source", ""),
-                })
-
-    for identity, app in old_apps.items():
-        if identity not in new_apps:
-            removed.append(app)
+    for old, app, reason in pairs:
+        old_ver, new_ver = old.get("version", ""), app.get("version", "")
+        if old_ver != new_ver and (old_ver or new_ver):
+            version_changed.append({
+                "name": app.get("name", ""),
+                "identity_key": app["identity_key"],
+                "old_identity_key": old["identity_key"],
+                "matched_by": reason,
+                "publisher": app.get("publisher", ""),
+                "old_version": old_ver,
+                "new_version": new_ver,
+                "app_type": app.get("app_type", ""),
+                "source": app.get("source", ""),
+            })
 
     old_problem, old_missing = _scan_gaps(old_data)
     new_problem, new_missing = _scan_gaps(new_data)
@@ -868,7 +904,12 @@ def diff_snapshots(
         result["added"] = [_redact_export_record(record) for record in result["added"]]
         result["removed"] = [_redact_export_record(record) for record in result["removed"]]
         result["version_changed"] = [
-            {**record, "identity_key": ""} for record in result["version_changed"]
+            {
+                **{field_name: _redact_text(value) for field_name, value in record.items()},
+                "identity_key": "",
+                "old_identity_key": "",
+            }
+            for record in result["version_changed"]
         ]
         result["redacted"] = True
     return result
@@ -920,7 +961,8 @@ def write_diff_report(diff: Dict[str, Any], filepath: Optional[str] = None) -> s
         lines.append(f"VERSION CHANGED ({len(diff['version_changed'])})")
         lines.append("-" * 40)
         for app in diff["version_changed"]:
-            lines.append(f"  ~ {app['name']}: {app['old_version']} -> {app['new_version']}")
+            reason = "" if app["matched_by"] == "identity" else f" (same {app['matched_by']})"
+            lines.append(f"  ~ {app['name']}: {app['old_version']} -> {app['new_version']}{reason}")
 
     report = "\n".join(lines) + "\n"
 

@@ -91,6 +91,15 @@ class ScanCommandCancelled(subprocess.SubprocessError):
     """Raised when a collector command is stopped by the user."""
 
 
+def unpack_guid(packed: str) -> str:
+    """Return the GUID behind the 32 hex digits Windows Installer writes in its own order."""
+    if not re.fullmatch(r"[0-9A-Fa-f]{32}", packed):
+        return ""
+    pairs = "".join(packed[i + 1] + packed[i] for i in range(16, 32, 2))
+    parts = packed[7::-1], packed[11:7:-1], packed[15:11:-1], pairs[:4], pairs[4:]
+    return f"{{{'-'.join(parts)}}}".upper()
+
+
 def keep_known_winget_ids(result: ScanResult, previous: Optional[ScanResult]) -> int:
     """Reuse the last scan's winget IDs when winget comes back empty-handed.
 
@@ -1338,9 +1347,33 @@ class ApplicationScanner:
             return ""
         return self._get_registry_value(subkey, "UninstallString")
 
+    def _read_upgrade_codes(self) -> Dict[str, str]:
+        """Return the upgrade code for each MSI product code on this PC."""
+        codes: Dict[str, str] = {}
+        machine = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Installer\UpgradeCodes"
+        for hive, path, view in (
+            (winreg.HKEY_LOCAL_MACHINE, machine, winreg.KEY_WOW64_64KEY),
+            (winreg.HKEY_LOCAL_MACHINE, machine, winreg.KEY_WOW64_32KEY),
+            (winreg.HKEY_CURRENT_USER, r"SOFTWARE\Microsoft\Installer\UpgradeCodes", 0),
+        ):
+            access = winreg.KEY_READ | view
+            try:
+                with winreg.OpenKey(hive, path, 0, access) as key:
+                    for i in range(winreg.QueryInfoKey(key)[0]):
+                        upgrade_code = winreg.EnumKey(key, i)
+                        with winreg.OpenKey(key, upgrade_code, 0, access) as products:
+                            for j in range(winreg.QueryInfoKey(products)[1]):
+                                product_code = unpack_guid(winreg.EnumValue(products, j)[0])
+                                codes.setdefault(product_code, unpack_guid(upgrade_code))
+            except OSError:
+                continue  # Not every PC has all three.
+        codes.pop("", None)
+        return codes
+
     def scan_registry(self) -> List[Application]:
         """Scan Windows Registry for installed applications."""
         apps = []
+        upgrade_codes = self._read_upgrade_codes()
         total_paths = len(REGISTRY_PATHS)
 
         for idx, (hive, path, source_name) in enumerate(REGISTRY_PATHS):
@@ -1404,6 +1437,7 @@ class ApplicationScanner:
                                     install_location=self._get_registry_value(subkey, "InstallLocation"),
                                     uninstall_registry_key=self._registry_key_name(hive, path, subkey_name),
                                     uninstall_command=self._uninstall_command(subkey),
+                                    upgrade_code=upgrade_codes.get(subkey_name.upper(), ""),
                                     estimated_size=self._format_size(size_kb),
                                     source=source_name,
                                     architecture=arch,
