@@ -23,7 +23,7 @@ A Windows application inventory tool for scanning, cataloging, comparing, and ex
 - Microsoft Store / AppX packages via PowerShell
 - Program Files discovery for unregistered desktop apps
 - Chocolatey, Scoop, and Python pip package inventories
-- Locale-safe Winget cross-reference for package IDs, update availability, and pin status
+- Winget package IDs, updates and pins, matched to each program by its uninstall key or Store package rather than its name
 - Last-used date enrichment from UserAssist and Windows Prefetch evidence when accessible
 - SHA-256 hashing of discovered executables with cached VirusTotal report links
 - Per-source scan diagnostics for skipped, warning, and failed inventory phases
@@ -37,7 +37,7 @@ A Windows application inventory tool for scanning, cataloging, comparing, and ex
 - Driver inventory via pnputil
 - Windows optional feature inventory
 - WSL distribution inventory
-- Standalone winget-only entries for apps not in registry
+- Rows of their own for winget packages that no other source lists
 - OEM bloatware flagging with curated publisher signatures
 - Measured directory size alongside estimated size
 
@@ -168,7 +168,7 @@ Spreadsheet-ready rows with application identity, install metadata, source/type 
 GitHub-ready grouped report for Desktop, Store, Unregistered, Chocolatey, Scoop, Python, and any other detected app types.
 
 ### JSON Format
-Full AppList schema 1.3 with machine name, generation timestamp, privacy-safe identity keys, and application records for round-trippable snapshot diffing. Older snapshots without identity keys remain diff-compatible through deterministic legacy identity resolution.
+Full AppList schema 1.4 with machine name, generation timestamp, privacy-safe identity keys, and application records for round-trippable snapshot diffing. Older snapshots without identity keys remain diff-compatible through deterministic legacy identity resolution.
 
 ### Winget Import File
 Import it on the new PC with:
@@ -178,6 +178,8 @@ winget import -i winget-packages.json --ignore-unavailable --accept-package-agre
 ```
 
 Keep `--ignore-unavailable`. Without it, one package that winget can't find stops the whole import. Programs winget has no package for are left out, and AppList tells you how many.
+
+A few programs share nothing with their winget package except the name. The Winget ID column marks those "(name match)". They're in the import file, so look them over first. The install and removal scripts only list them as `REVIEW` comments, and a restore bundle names them in `unmatched-skipped.md`.
 
 You get the newest version of each package. Add `--exact-versions` to ask for the versions you had. winget skips any version it no longer carries.
 
@@ -224,7 +226,7 @@ Many programs record their own uninstall command. Another program could have cha
 - Filters system components, Windows updates, framework packages, and duplicate entries
 - Parses UserAssist, Prefetch, and AppCompatCache activity on a best-effort basis for last-used timestamps
 - Caches executable SHA-256 hashes in `%APPDATA%\AppList\wingetlist-sha-cache.json`
-- Asks the `Microsoft.WinGet.Client` module for packages and updates when PowerShell 7 or Windows PowerShell has it. Everyone else gets them from `winget list`, whatever language Windows is set to
+- Reads packages from `winget list --details`, whatever language Windows is set to. A winget older than 1.28.190 can't say where a program is installed, so AppList asks the `Microsoft.WinGet.Client` module or the plain list, and every match is then a name match
 - JSON, TXT, Markdown, CSV, and HTML exports include package-manager consistency status
 - JSON, TXT, Markdown, and HTML exports include scan diagnostics when an inventory source is skipped or degraded
 - Restore bundle export packages reinstall artifacts and unmatched/manual review notes together

@@ -1,0 +1,9 @@
+(1/2) Contoso Agent [Contoso.Agent]
+Version: 1.0.0
+Herausgeber: Contoso
+Lokaler Bezeichner: ARP\Machine\X64\{11111111-2222-3333-4444-555555555555}
+Produktcode: {11111111-2222-3333-4444-555555555555}
+Verfügbare Upgrades:
+  winget [2.0.0]
+(2/2) Fabrikam Fotos [MSIX\Fabrikam.Photos_1.2.3.0_x64__abcdefghjkmnp]
+Version: 1.2.3.0

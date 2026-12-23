@@ -11,6 +11,7 @@ from pathlib import Path
 from unittest import mock
 
 import applist.scanner as scanner_module
+from applist import winget
 from applist.models import Application, ScanDiagnostic, ScanResult
 from applist.scanner import ApplicationScanner, keep_known_winget_ids
 
@@ -245,9 +246,9 @@ class ScannerTests(unittest.TestCase):
         with mock.patch.object(scanner, "_run_command", side_effect=[json_failure, text_result]), mock.patch.object(
             scanner, "_log_warning"
         ) as warning_mock:
-            winget_map = scanner._build_winget_map()
+            packages = scanner._read_winget_table()
 
-        self.assertEqual(winget_map, {})
+        self.assertEqual(packages, [])
         self.assertIn("Update App Installer", warning_mock.call_args.args[0])
 
     def test_winget_map_handles_missing_stdout_from_decode_failure(self):
@@ -256,7 +257,7 @@ class ScannerTests(unittest.TestCase):
         text_result = mock.Mock(returncode=0, stdout=None)
 
         with mock.patch.object(scanner, "_run_command", side_effect=[json_failure, text_result]):
-            self.assertEqual(scanner._build_winget_map(), {})
+            self.assertEqual(scanner._read_winget_table(), [])
 
     def test_powershell_output_keeps_every_letter(self):
         # Built from numbers so the script itself stays plain ASCII.
@@ -352,6 +353,7 @@ class ScannerTests(unittest.TestCase):
                 "Name": "Alpha App",
                 "Id": "Acme.Alpha",
                 "Source": "winget",
+                "InstalledVersion": "1.0.0",
                 "IsUpdateAvailable": True,
                 "AvailableVersion": "2.0.0",
             },
@@ -364,11 +366,14 @@ class ScannerTests(unittest.TestCase):
             },
         ]
 
-        winget_map, upgrade_map = scanner._build_winget_client_maps_from_packages(packages)
+        rows = [Application(name=package["Name"], source="HKLM64") for package in packages]
+        scanner.applications = rows
+        found = winget.read_client(packages)
 
-        self.assertEqual(winget_map[scanner._normalize_name("Alpha App")], "Acme.Alpha")
-        self.assertNotIn(scanner._normalize_name("ARP Only"), winget_map)
-        self.assertEqual(upgrade_map, {"Acme.Alpha": "2.0.0"})
+        pairs = scanner._join_winget_packages(found)
+
+        self.assertEqual([(row.name, package["Id"]) for row, package, _match in pairs], [("Alpha App", "Acme.Alpha")])
+        self.assertEqual(list(scanner._newer_versions(found).items()), [(("Acme.Alpha", "1.0.0"), "2.0.0")])
 
     def test_pip_scan_parses_json_packages(self):
         completed = mock.Mock(

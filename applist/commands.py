@@ -139,6 +139,12 @@ def appx_package_full_name(command: str) -> str:
     return ""
 
 
+def appx_family_name(full_name: str) -> str:
+    """Return the family name in a package full name: name_version_arch_resource_publisher."""
+    parts = full_name.split("_")
+    return f"{parts[0]}_{parts[4]}" if len(parts) == 5 and parts[0] and parts[4] else ""
+
+
 def is_winget_package_id(value: str) -> bool:
     """Return True for an ID from the winget source.
 
@@ -308,9 +314,12 @@ def removal_action(app: Application, blocked: bool = False) -> Optional[ScriptAc
     if blocked or removal_blocked(app):
         # winget needs the same recorded command, so it can't remove these either.
         return _review(app, "Windows lists no way to remove this program")
-    # winget's own rows don't say whose they are.
-    per_user = app.architecture == "User" or app_type == "Winget"
-    winget_id = _winget_id_literal(app)
+    # A winget row says whose it is only through the key it's installed under.
+    per_user = app.architecture == "User" or (
+        app_type == "Winget" and not app.uninstall_registry_key.startswith("HKEY_LOCAL_MACHINE")
+    )
+    # A name alone could remove some other program.
+    winget_id = "" if app.winget_match else _winget_id_literal(app)
     if winget_id:
         return ScriptAction(
             f"winget uninstall --id {winget_id} --exact --silent --accept-source-agreements",
@@ -330,11 +339,13 @@ def install_action(app: Application, exact_versions: bool = False) -> ScriptActi
     winget_id = _winget_id_literal(app)
     if winget_id:
         version = _version_argument(app.version) if exact_versions else ""
-        return ScriptAction(
+        command = (
             f"winget install --id {winget_id}{version} --exact --source {winget_source(app)} "
-            "--accept-package-agreements --accept-source-agreements",
-            package_manager=True,
+            "--accept-package-agreements --accept-source-agreements"
         )
+        if app.winget_match:
+            return _review(app, f"only the name matches {app.winget_id}. If it's the same program, run", command)
+        return ScriptAction(command, package_manager=True)
     if app.app_type == "Python Package" and _PIP_NAME.fullmatch(app.name):
         pinned = f"=={app.version}" if _PIP_VERSION.fullmatch(app.version or "") else ""
         return ScriptAction(f"py -m pip install {ps_quote(app.name + pinned)}", package_manager=True)

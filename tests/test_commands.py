@@ -283,6 +283,10 @@ class RemovalActionTests(unittest.TestCase):
             (Application(name="requests", app_type="Python Package"), True),
             (Application(name="Unknown owner", winget_id="Acme.App", app_type="Winget"), True),
             (Application(name="For everyone", winget_id="Acme.App", architecture="x64"), False),
+            (Application(
+                name="From winget alone", winget_id="Acme.App", app_type="Winget",
+                uninstall_registry_key=r"HKEY_LOCAL_MACHINE\SOFTWARE\App", uninstall_command="setup.exe /u",
+            ), False),
         ):
             with self.subTest(app=app.name):
                 self.assertEqual(removal_action(app).per_user, per_user)

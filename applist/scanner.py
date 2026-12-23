@@ -18,9 +18,10 @@ from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
 from . import winget
 from .models import Application, ScanDiagnostic, ScanResult
-from .commands import ps_quote, system_path, winget_source
+from .commands import ps_quote, system_path, winget_id_source, winget_source
 from .constants import (
     REGISTRY_PATHS,
+    ROW_SOURCES,
     SCAN_SOURCES,
     OEM_BLOATWARE_PUBLISHERS,
     OEM_BLOATWARE_NAME_PATTERNS,
@@ -51,6 +52,7 @@ DIRECTORY_SIZE_MAX_SECONDS = 2.0
 COMMAND_STDOUT_LIMIT = 8 * 1024 * 1024
 COMMAND_STDERR_LIMIT = 64 * 1024
 COMMAND_POLL_SECONDS = 0.05
+_GUID = re.compile(r"\{[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\}", re.IGNORECASE)
 _COLOR_CODES = re.compile(r"\x1b\[[0-9;]*m")  # PowerShell 7 colors its errors
 
 
@@ -100,11 +102,15 @@ def keep_known_winget_ids(result: ScanResult, previous: Optional[ScanResult]) ->
     if any(winget_source(app) for app in result.applications):
         return 0
 
-    known = {app.identity_key: app.winget_id for app in previous.applications if winget_source(app)}
+    known = {
+        app.identity_key: (app.winget_id, app.winget_match)
+        for app in previous.applications
+        if winget_source(app)
+    }
     kept = 0
     for app in result.applications:
         if not app.winget_id and app.identity_key in known:
-            app.winget_id = known[app.identity_key]
+            app.winget_id, app.winget_match = known[app.identity_key]
             kept += 1
     if kept:
         diagnostic.status = "warning"
@@ -1321,6 +1327,17 @@ class ApplicationScanner:
         except (FileNotFoundError, OSError):
             return default
 
+    @staticmethod
+    def _registry_key_name(hive, path: str, subkey_name: str) -> str:
+        hive_name = "HKEY_LOCAL_MACHINE" if hive == winreg.HKEY_LOCAL_MACHINE else "HKEY_CURRENT_USER"
+        return f"{hive_name}\\{path}\\{subkey_name}"
+
+    def _uninstall_command(self, subkey) -> str:
+        """Return a program's uninstall command, or '' when Windows hides its Uninstall button."""
+        if self._get_registry_value(subkey, "NoRemove") == "1":
+            return ""
+        return self._get_registry_value(subkey, "UninstallString")
+
     def scan_registry(self) -> List[Application]:
         """Scan Windows Registry for installed applications."""
         apps = []
@@ -1370,15 +1387,6 @@ class ApplicationScanner:
                                     continue
                                 self.seen_apps.add(norm_name)
 
-                                # Windows hides its own Uninstall button for these.
-                                uninstall_command = self._get_registry_value(subkey, "UninstallString")
-                                if self._get_registry_value(subkey, "NoRemove") == "1":
-                                    uninstall_command = ""
-
-                                # Build full registry path
-                                hive_name = "HKEY_LOCAL_MACHINE" if hive == winreg.HKEY_LOCAL_MACHINE else "HKEY_CURRENT_USER"
-                                full_reg_path = f"{hive_name}\\{path}\\{subkey_name}"
-
                                 # Get size
                                 size_kb = 0
                                 try:
@@ -1394,8 +1402,8 @@ class ApplicationScanner:
                                         self._get_registry_value(subkey, "InstallDate")
                                     ),
                                     install_location=self._get_registry_value(subkey, "InstallLocation"),
-                                    uninstall_registry_key=full_reg_path,
-                                    uninstall_command=uninstall_command,
+                                    uninstall_registry_key=self._registry_key_name(hive, path, subkey_name),
+                                    uninstall_command=self._uninstall_command(subkey),
                                     estimated_size=self._format_size(size_kb),
                                     source=source_name,
                                     architecture=arch,
@@ -1411,6 +1419,11 @@ class ApplicationScanner:
                 continue
 
         return apps
+
+    @staticmethod
+    def _is_store_framework(package_name: str) -> bool:
+        """Return True for shared libraries that come along with the apps that need them."""
+        return any(part in package_name.lower() for part in (".net", "vclibs", "framework", "microsoft.ui"))
 
     def scan_store_apps(self) -> List[Application]:
         """Scan Microsoft Store / UWP applications."""
@@ -1439,8 +1452,7 @@ class ApplicationScanner:
                     if not name:
                         continue
 
-                    # Skip framework packages
-                    if any(x in name.lower() for x in [".net", "vclibs", "framework", "microsoft.ui"]):
+                    if self._is_store_framework(name):
                         continue
 
                     # Create friendly name
@@ -1748,9 +1760,14 @@ class ApplicationScanner:
         return apps
 
     def _winget_version(self) -> Tuple[int, ...]:
+        """Return winget's version, or () when it doesn't say. The command that follows says why."""
         if self._known_winget_version is None:
-            result = self._run_command(["winget", "--version"], timeout=30, label="winget --version")
-            self._known_winget_version = winget.read_version(result.stdout or "")
+            self._known_winget_version = ()
+            try:
+                result = self._run_command(["winget", "--version"], timeout=30, warn=False)
+                self._known_winget_version = winget.read_version(result.stdout or "")
+            except (subprocess.SubprocessError, OSError):
+                pass
         return self._known_winget_version
 
     def _run_winget(self, *arguments: str, timeout: float = 90) -> Optional[str]:
@@ -1802,19 +1819,95 @@ class ApplicationScanner:
             "Update App Installer from the Microsoft Store, then scan again."
         )
 
-    def _build_winget_map(self) -> Dict[str, str]:
-        """Build a normalized-name -> winget-package-ID map via winget list."""
+    def _read_winget_details(self) -> Optional[List[Dict[str, str]]]:
+        """List packages with the place each one is installed, or None when winget fails.
+
+        Older versions can't tell, so they get an empty list.
+        """
+        if self._winget_version() < winget.DETAILS_VERSION:
+            return []
+        output = self._run_winget("list", "--details")
+        if output is None:
+            return None
+        packages = winget.read_details(output)
+        if output.strip() and not packages:
+            self._warn_unreadable("winget list --details")
+        return packages
+
+    def _read_winget_table(self) -> List[Dict[str, str]]:
+        """List packages from the plain table every winget version prints."""
         output = self._run_winget("list") or ""
         packages = self._parse_winget_table(output)
         if output.strip() and not packages:
             self._warn_unreadable("winget list")
-        return {
-            self._normalize_name(package["Name"]): package["Id"]
-            for package in packages
-            if package["Name"]
-        }
+        return packages
 
-    def _run_winget_client_packages(self) -> Optional[List[Dict[str, object]]]:
+    def _join_winget_packages(
+        self, packages: List[Dict[str, str]]
+    ) -> List[Tuple[Application, Dict[str, str], str]]:
+        """Pair packages with the rows they were installed as.
+
+        The uninstall key or Store family name settles it. Without one, a name
+        counts only when a single row and a single package have it, and the
+        pair is marked "name", since two programs can share a name.
+        """
+        def same_name(name: str) -> str:
+            return " ".join(name.split()).casefold()
+
+        rows = [
+            app for app in self.applications if app.source in ROW_SOURCES["registry"] | ROW_SOURCES["store"]
+        ]
+        placed = {winget.local_key(package): package for package in packages}
+        named_rows: Dict[str, List[Application]] = {}
+        named_ids: Dict[str, set] = {}
+        for app in rows:
+            named_rows.setdefault(same_name(app.name.removeprefix("[Store] ")), []).append(app)
+        for package in packages:
+            if winget_id_source(package["Id"]):
+                named_ids.setdefault(same_name(package["Name"]), set()).add(package["Id"])
+
+        pairs, settled_rows, settled_packages = [], set(), set()
+        for app in rows:
+            source, key = winget.row_key(app)
+            package = placed.get((source, key)) if key else None
+            if package is None:
+                continue
+            # winget knows this row, so a program that shares its name is another one.
+            settled_rows.add(id(app))
+            settled_packages.add(id(package))
+            if winget_id_source(package["Id"]):
+                # winget itself had little to go on for a key that's a plain
+                # word, unless there's a version to back it up.
+                plain = app.app_type != "Store App" and not _GUID.search(key)
+                unsure = plain and (not app.version or package["Version"].casefold() in {"", "unknown"})
+                pairs.append((app, package, "name" if unsure else ""))
+        for package in packages:
+            name = same_name(package["Name"])
+            if id(package) in settled_packages or not name or len(named_ids.get(name, ())) != 1:
+                continue
+            candidates = named_rows.get(name, [])
+            if len(candidates) == 1 and id(candidates[0]) not in settled_rows and winget_id_source(package["Id"]):
+                settled_rows.add(id(candidates[0]))
+                pairs.append((candidates[0], package, "name"))
+        return pairs
+
+    def _read_uninstall_entry(self, package: Dict[str, str]) -> Tuple[str, str]:
+        """Return the uninstall key a package was installed under, and its command."""
+        source, _ = winget.local_key(package)
+        # local_key folds the case, which Windows ignores but people read.
+        subkey_name = package.get("LocalId", "").rpartition("\\")[2]
+        for hive, path, source_name in REGISTRY_PATHS:
+            if source_name != source or not subkey_name:
+                continue
+            access = winreg.KEY_READ | (winreg.KEY_WOW64_64KEY if source == "HKLM64" else 0)
+            try:
+                with winreg.OpenKey(hive, f"{path}\\{subkey_name}", 0, access) as subkey:
+                    return self._registry_key_name(hive, path, subkey_name), self._uninstall_command(subkey)
+            except OSError:
+                pass
+        return "", ""
+
+    def _run_winget_client_packages(self) -> List[Dict[str, str]]:
         """Read packages from the Microsoft.WinGet.Client module when it's installed.
 
         PowerShell 7 and Windows PowerShell each have their own modules folder.
@@ -1849,30 +1942,8 @@ class ApplicationScanner:
             if isinstance(packages, dict):
                 packages = [packages]
             if isinstance(packages, list) and packages:
-                return packages
-        return None
-
-    def _build_winget_client_maps_from_packages(
-        self, packages: List[Dict[str, object]]
-    ) -> Tuple[Dict[str, str], Dict[str, str]]:
-        winget_map: Dict[str, str] = {}
-        upgrade_map: Dict[str, str] = {}
-
-        for pkg in packages:
-            name = str(pkg.get("Name", "")).strip()
-            package_id = str(pkg.get("Id", "")).strip()
-            source = str(pkg.get("Source", "") or "").strip().lower()
-            if not name or not package_id or source != "winget":
-                continue
-
-            winget_map[self._normalize_name(name)] = package_id
-
-            is_update_available = bool(pkg.get("IsUpdateAvailable"))
-            available_version = str(pkg.get("AvailableVersion", "") or "").strip()
-            if is_update_available and available_version:
-                upgrade_map[package_id] = available_version
-
-        return winget_map, upgrade_map
+                return winget.read_client(packages)
+        return []
 
     def _parse_winget_table(self, output: str) -> List[Dict[str, str]]:
         """Parse winget's column-aligned text, warning about IDs it cut short."""
@@ -1884,16 +1955,20 @@ class ApplicationScanner:
             )
         return found.packages
 
-    def _build_upgrade_map(self) -> Dict[str, str]:
-        """Build a winget_id -> new_version map from the packages winget would upgrade."""
+    def _build_upgrade_map(self) -> Dict[Tuple[str, str], str]:
+        """Return the newer version for each package ID and installed version that has one."""
         output = self._run_winget("list", "--upgrade-available") or ""
         found = winget.read_packages(output)
         # Nothing to update is normal. A table without one readable row isn't.
         if found.has_table and not found.packages:
             self._warn_unreadable("winget list --upgrade-available")
+        return self._newer_versions(found.packages)
+
+    @staticmethod
+    def _newer_versions(packages: List[Dict[str, str]]) -> Dict[Tuple[str, str], str]:
         return {
-            package["Id"]: package["Available"]
-            for package in found.packages
+            (package["Id"], package["Version"]): package["Available"]
+            for package in packages
             if package.get("Available")
         }
 
@@ -1983,62 +2058,54 @@ class ApplicationScanner:
 
         # Cross-reference with winget for package IDs and upgrade status
         def scan_winget_cross_reference() -> List[Application]:
-            raw_packages = self._run_winget_client_packages()
-            if raw_packages is not None:
-                winget_map, upgrade_map = self._build_winget_client_maps_from_packages(raw_packages)
-            else:
-                winget_map = self._build_winget_map()
-                # Without package IDs there's nothing to attach an update to.
-                upgrade_map = self._build_upgrade_map() if winget_map else {}
-                raw_packages = []
+            packages = self._read_winget_details()
+            if packages is None:
+                return []  # The plain list would fail the same way.
+            newer = self._build_upgrade_map() if packages else {}
+            if not packages:
+                packages = self._run_winget_client_packages()
+                newer = self._newer_versions(packages)
+            if not packages:
+                packages = self._read_winget_table()
+                newer = self._build_upgrade_map() if packages else {}
+            if not packages:
+                return []
+            pins = self._build_pin_map()
 
-            if winget_map:
-                for app in self.applications:
-                    norm = self._normalize_name(app.name)
-                    if norm in winget_map:
-                        app.winget_id = winget_map[norm]
+            def fill(app: Application, package: Dict[str, str]):
+                app.winget_id = package["Id"]
+                version = newer.get((package["Id"], package["Version"]))
+                app.upgrade_available = f"Update Available ({version})" if version else ""
+                app.pin_status = pins.get(package["Id"], app.pin_status)
 
-            # Check for upgradeable versions
-            if upgrade_map:
-                for app in self.applications:
-                    if app.winget_id and app.winget_id in upgrade_map:
-                        app.upgrade_available = f"Update Available ({upgrade_map[app.winget_id]})"
+            pairs = self._join_winget_packages(packages)
+            for app, package, match in pairs:
+                fill(app, package)
+                app.winget_match = match
 
-            # Check for pinned packages
-            pin_map = self._build_pin_map() if winget_map else {}
-            if pin_map:
-                for app in self.applications:
-                    if app.winget_id and app.winget_id in pin_map:
-                        app.pin_status = pin_map[app.winget_id]
-
-            matched_ids = {app.winget_id for app in self.applications if app.winget_id}
-            standalone = []
-            for pkg in raw_packages:
-                pkg_id = str(pkg.get("Id", "")).strip()
-                source = str(pkg.get("Source", "") or "").strip().lower()
-                if source != "winget" or not pkg_id or pkg_id in matched_ids:
+            # What no row stands for still gets one, so nothing winget can
+            # bring back is missing from the inventory.
+            listed = {package["Id"].casefold() for _, package, _ in pairs}
+            for package in packages:
+                if not winget_id_source(package["Id"]) or package["Id"].casefold() in listed:
                     continue
-                name = str(pkg.get("Name", "")).strip()
-                norm = self._normalize_name(name)
-                if norm in self.seen_apps:
+                source, key = winget.local_key(package)
+                if source == "Microsoft Store" and self._is_store_framework(key):
                     continue
-                self.seen_apps.add(norm)
-                version = str(pkg.get("InstalledVersion", "") or pkg.get("Version", "") or "").strip()
+                listed.add(package["Id"].casefold())
                 app = Application(
-                    name=name,
-                    version=version,
-                    winget_id=pkg_id,
+                    name=package["Name"],
+                    version=package["Version"],
+                    winget_id=package["Id"],
                     source="winget",
                     app_type="Winget",
                 )
-                if pkg_id in upgrade_map:
-                    app.upgrade_available = f"Update Available ({upgrade_map[pkg_id]})"
-                if pkg_id in pin_map:
-                    app.pin_status = pin_map[pkg_id]
-                standalone.append(app)
+                # Set afterwards, so the row keeps the identity it had in older snapshots.
+                app.uninstall_registry_key, app.uninstall_command = self._read_uninstall_entry(package)
+                fill(app, package)
                 self.applications.append(app)
 
-            return [app for app in self.applications if app.winget_id]
+            return [app for app in self.applications if winget_source(app)]
 
         def scan_last_used() -> List[Application]:
             self._apply_last_used_dates()

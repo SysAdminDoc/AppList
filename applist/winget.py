@@ -8,9 +8,11 @@ import re
 import unicodedata
 from typing import Dict, List, NamedTuple, Tuple
 
-from .commands import winget_id_source
+from .commands import appx_family_name, appx_package_full_name, winget_id_source
+from .models import Application
 
 NOTHING_FOUND = 0x8A150014  # winget's exit code when no package matched
+DETAILS_VERSION = (1, 28, 190)  # the first winget with `list --details`
 LOCAL_ID_PREFIXES = ("ARP\\", "MSIX\\")
 
 _ELLIPSIS = chr(0x2026)
@@ -28,6 +30,12 @@ class WingetList(NamedTuple):
     packages: List[Dict[str, str]]
     cut_off: int  # package IDs an older winget shortened, which nothing can use
     has_table: bool
+
+
+# "(3/287) Name [Id]". The ID can be a registry key name with its own brackets.
+_DETAILS_NUMBER = re.compile(r"\(\d+/\d+\) ")
+_DETAILS_TITLE = re.compile(r"(?:\(\d+/\d+\) )?(.*?) \[((?:ARP|MSIX)\\.+|[^\[\]\s]+)\]")
+_LOCAL_ID = re.compile(r"(?:ARP\\(?:Machine|User)\\[A-Za-z0-9]+|MSIX)\\.+")
 
 
 def _screen_columns(line: str) -> List[str]:
@@ -112,6 +120,74 @@ def read_packages(output: str) -> WingetList:
         elif identifier.endswith(_ELLIPSIS) and " " not in identifier:
             cut_off += 1
     return WingetList(packages, cut_off, bool(tables))
+
+
+def read_details(output: str) -> List[Dict[str, str]]:
+    """Read `winget list --details`, which says where each package is installed.
+
+    Labels follow the display language before winget 1.30, so the version is
+    the first line under a title and a local ID is known by its shape.
+    """
+    packages: List[Dict[str, str]] = []
+    lines = [line.rstrip() for line in _LINE_BREAK.split(output) if line.strip()]
+    # A single package has no number in front.
+    numbered = any(_DETAILS_NUMBER.match(line) for line in lines)
+    package: Dict[str, str] = {}
+    for line in lines:
+        if _DETAILS_NUMBER.match(line) if numbered else not packages:
+            # A title that can't be read still ends the package before it.
+            package = {}
+            title = _DETAILS_TITLE.fullmatch(line)
+            if title:
+                package = {"Name": title[1].strip(), "Id": title[2]}
+                packages.append(package)
+        elif package:
+            value = line.partition(":")[2].strip()
+            if "Version" not in package:
+                package["Version"] = value
+            elif _LOCAL_ID.fullmatch(value):
+                package.setdefault("LocalId", value)
+    return packages
+
+
+def read_client(rows: List[Dict[str, object]]) -> List[Dict[str, str]]:
+    """Read what Microsoft.WinGet.Client's Get-WinGetPackage returned."""
+    packages = []
+    for row in rows:
+        name, identifier, version, available = (
+            str(row.get(key) or "").strip() for key in ("Name", "Id", "InstalledVersion", "AvailableVersion")
+        )
+        packages.append({
+            "Name": name,
+            "Id": identifier,
+            "Version": version,
+            "Available": available if row.get("IsUpdateAvailable") else "",
+        })
+    return packages
+
+
+def local_key(package: Dict[str, str]) -> Tuple[str, str]:
+    """Return the Source and key of the row a package was installed as, or two empty texts.
+
+    winget names it ARP\\Machine\\X64\\<uninstall key> or MSIX\\<package full name>.
+    """
+    identifier = package.get("LocalId") or package["Id"]
+    kind, *parts = identifier.split("\\")
+    if kind == "MSIX" and parts and appx_family_name(parts[0]):
+        return "Microsoft Store", appx_family_name(parts[0]).casefold()
+    if kind == "ARP" and len(parts) == 3:
+        scope, architecture, key = (part.casefold() for part in parts)
+        if scope == "user":
+            return "HKCU", key
+        return ("HKLM32" if architecture == "x86" else "HKLM64"), key
+    return "", ""
+
+
+def row_key(app: Application) -> Tuple[str, str]:
+    """Return what local_key says for the package this row belongs to."""
+    if app.app_type == "Store App":
+        return app.source, appx_family_name(appx_package_full_name(app.uninstall_command)).casefold()
+    return app.source, app.uninstall_registry_key.rpartition("\\")[2].casefold()
 
 
 def read_pins(output: str) -> Dict[str, str]:

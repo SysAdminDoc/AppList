@@ -40,6 +40,14 @@ class PaginationTests(unittest.TestCase):
         self.assertEqual(counts, {"HKLM64": 2, "Unknown": 1})
 
 
+class RowTests(unittest.TestCase):
+    def test_a_name_match_is_marked_next_to_the_winget_id(self):
+        for match, shown in (("", "Contoso.Alpha"), ("name", "Contoso.Alpha (name match)")):
+            app = Application(name="Alpha", winget_id="Contoso.Alpha", winget_match=match)
+            values, _tags = AppListWindow._row_values(None, app)
+            self.assertIn(shown, values)
+
+
 class WingetExportTests(unittest.TestCase):
     def _export(self, apps):
         window = SimpleNamespace(

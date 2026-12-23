@@ -5,6 +5,7 @@ All notable changes to AppList will be documented in this file.
 ## Unreleased
 
 ### Added
+- winget packages that no other source lists get a row of their own on every PC. That used to need the `Microsoft.WinGet.Client` module.
 - `--exact-versions` makes Winget and restore bundle exports ask for the versions you had. Without it winget installs the newest ones, as before.
 - The Export menu has a "Use Exact Winget Versions" switch, which only the command line had before.
 - You can filter the window by any scan source, including services, scheduled tasks, drivers and startup items.
@@ -12,6 +13,7 @@ All notable changes to AppList will be documented in this file.
 - `--validate-bundle` finds files that were changed, added or lost since the bundle was made, and restore files that don't match the inventory. It also refuses zips with links, duplicates, oversized files or names that could land outside the folder. Older bundles still pass, with a warning that they carry no checksums.
 
 ### Changed
+- A winget package is matched to a program by where it's installed, not by what it's called. When only the name fits, the Winget ID column says "(name match)", and the install and removal scripts leave that program for you to check. The JSON schema is now 1.4.
 - Install, removal and restore scripts all start as a dry run. Add `-Run` to make changes. The removal script also needs `-AllowPackageManagers` before it uses winget, Chocolatey, Scoop or pip.
 - Exports moved into one Export menu. Columns, baselines and diagnostics are in a Tools menu beside it.
 - A cancelled or failed scan no longer empties the window. The last full scan stays, and you can switch to the rows the unfinished one found. Those are labeled as partial, exports of them have PARTIAL in the file name, and they can't be saved or compared as a baseline.
@@ -19,6 +21,9 @@ All notable changes to AppList will be documented in this file.
 - The PowerShell install script gets the newest version of each winget package. Add `--exact-versions` for the versions you had.
 
 ### Fixed
+- Two programs with the same name no longer share one winget ID, which could have put the wrong one in an install or removal script. Services, scheduled tasks and other rows that aren't programs don't get IDs at all.
+- Microsoft Store apps get their winget IDs, so winget exports and restore bundles include them.
+- With two versions of a program installed, only the older one shows an update.
 - Updates show up again. AppList asked winget for a kind of output it doesn't have, so the Upgrade column stayed empty on every PC without the optional `Microsoft.WinGet.Client` module.
 - winget's lists read correctly in any Windows language, including names in Japanese or Chinese. A package ID that an older winget cut short is reported instead of used.
 - When winget fails, Diagnostics gives its own explanation and what to try next. It used to show a bare number such as 2316632066.

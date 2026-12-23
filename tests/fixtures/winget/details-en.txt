@@ -1,0 +1,38 @@
+(1/9) Contoso Agent [Contoso.Agent]
+Version: 1.0.0
+Publisher: Contoso [Labs]
+Local Identifier: ARP\Machine\X64\{11111111-2222-3333-4444-555555555555}
+Product Code: {11111111-2222-3333-4444-555555555555}
+Installer Category: msi
+Origin Source: winget
+Available Upgrades:
+  winget [2.0.0]
+(2/9) Contoso Agent [Contoso.Agent]
+Version: 2.0.0
+Publisher: Contoso [Labs]
+Local Identifier: ARP\Machine\X86\contoso agent
+Product Code: contoso agent
+(3/9) Fabrikam Notes [beta] [Fabrikam.Notes]
+Version: Unknown
+Local Identifier: ARP\User\X64\Fabrikam Notes
+Product Code: fabrikam notes
+(4/9) Northwind Client [ARP\Machine\X64\Northwind [old]]
+Version: 3.1
+Product Code: northwind [old]
+(5/9) Northwind Client [Northwind.Client]
+Version: 4.0
+Local Identifier: ARP\User\X64\Northwind.Client_Microsoft.Winget.Source_8wekyb3d8bbwe
+(6/9) Tailspin Player [9NBLGGH00001]
+Version: 5.0.0.0
+Local Identifier: MSIX\Tailspin.MediaPlayer_5.0.0.0_x64__abcdefghjkmnp
+Package Family Name: tailspin.mediaplayer_abcdefghjkmnp
+(7/9) Wingtip Browser [Wingtip.Browser]
+Version: 120.0
+Local Identifier: ARP\Machine\X86\Wingtip Browser
+Product Code: wingtip browser
+(8/9) Lucerne Editor [Lucerne.Editor]
+Version: 7.0
+Local Identifier: ARP\Machine\X64\Lucerne_is1
+(9/9) Shared Library [Contoso.VCLibs.140]
+Version: 14.0
+Local Identifier: MSIX\Contoso.VCLibs.140_14.0.0.0_x64__abcdefghjkmnp

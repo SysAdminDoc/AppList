@@ -486,9 +486,13 @@ def write_powershell_export(
     apps = _prepare_export_apps(apps, redacted)
     steps = [(app.name, install_action(app, exact_versions)) for app in sorted(apps, key=lambda a: a.name.lower())]
     count = sum(1 for _, action in steps if action.script)
-    if count == 0:
+    if count == 0 and not any(winget_source(app) for app in apps):
         raise ValueError("No applications have package-manager install commands.")
-    header = _script_header("Install Script", f"Applications: {len(apps)}")
+    header = _script_header(
+        "Install Script",
+        f"Applications: {len(apps)}",
+        "REVIEW lines never run. Check that the package is the same program first.",
+    )
     _write_script(filepath, build_script(header, [("", steps)]))
     return count
 
@@ -535,15 +539,16 @@ def _restore_script(files: Dict[str, str]) -> str:
 
 def _write_unmatched_report(apps: List[Application], filepath: str):
     unmatched = [app for app in apps if not restore_method(app)]
+    by_name = [app for app in apps if app.winget_match and restore_method(app) in {"winget", "msstore"}]
 
     with open(filepath, "w", encoding="utf-8") as f:
         f.write("# Unmatched and Skipped Applications\n\n")
         f.write("These rows were captured in the AppList inventory but do not have an automatic package-manager restore command in this bundle.\n\n")
         if not unmatched:
             f.write("All captured applications have a package-manager restore path in this bundle.\n")
-            return
-        f.write("| Name | Publisher | Version | Source | Install Location |\n")
-        f.write("|------|-----------|---------|--------|------------------|\n")
+        else:
+            f.write("| Name | Publisher | Version | Source | Install Location |\n")
+            f.write("|------|-----------|---------|--------|------------------|\n")
         for app in sorted(unmatched, key=lambda a: a.name.lower()):
             name = app.name.replace("|", "\\|")
             publisher = app.publisher.replace("|", "\\|")
@@ -553,6 +558,16 @@ def _write_unmatched_report(apps: List[Application], filepath: str):
             f.write(
                 f"| {name} | {publisher} | {version} | {source} | {install_location} |\n"
             )
+        if by_name:
+            f.write("\n## Matched by Name Only\n\n")
+            f.write(
+                "winget-packages.json installs these, but only their names tie them to the package. "
+                "Take out any that turn out to be a different program.\n\n"
+            )
+            f.write("| Name | Winget Package |\n|------|----------------|\n")
+            for app in sorted(by_name, key=lambda a: a.name.lower()):
+                name = app.name.replace("|", "\\|")
+                f.write(f"| {name} | {app.winget_id} |\n")
 
 
 def write_restore_bundle_export(
