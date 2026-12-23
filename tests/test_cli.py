@@ -118,14 +118,17 @@ class CliTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             for name, apps in (("old.json", []), ("new.json", [{"name": chr(0x5FAE) + chr(0x4FE1), "version": "1"}])):
                 (Path(tmp) / name).write_text(json.dumps({"applications": apps}), encoding="utf-8")
-            result = subprocess.run(
-                [sys.executable, str(root / "AppList.py"), "--diff", "old.json", "new.json"],
-                cwd=tmp, env={**os.environ, "PYTHONIOENCODING": "cp1252"}, capture_output=True, text=True,
-                encoding="cp1252", stdin=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW,
-            )
+            for start in ([str(root / "AppList.py")], ["-m", "applist"]):
+                with self.subTest(start=start):
+                    result = subprocess.run(
+                        [sys.executable, *start, "--diff", "old.json", "new.json"],
+                        cwd=tmp, env={**os.environ, "PYTHONIOENCODING": "cp1252", "PYTHONPATH": str(root)},
+                        capture_output=True, text=True, encoding="cp1252", stdin=subprocess.DEVNULL,
+                        creationflags=subprocess.CREATE_NO_WINDOW,
+                    )
 
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn(ascii(chr(0x5FAE) + chr(0x4FE1)).strip("'"), result.stdout)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertIn(ascii(chr(0x5FAE) + chr(0x4FE1)).strip("'"), result.stdout)
 
 
 if __name__ == "__main__":

@@ -80,10 +80,15 @@ def find_program(name: str) -> Optional[str]:
     folders = [folder.strip('" ') for folder in os.environ.get("PATH", "").split(os.pathsep)]
     # Where winget and other Store programs are, even when PATH lost it.
     folders.append(os.path.join(os.environ.get("LOCALAPPDATA", ""), "Microsoft", "WindowsApps"))
+    # Python 3.11 doesn't add these itself when it's given a full path.
+    extensions = [ext for ext in os.environ.get("PATHEXT", ".COM;.EXE;.BAT;.CMD").split(os.pathsep) if ext]
+    names = [name] if name.upper().endswith(tuple(map(str.upper, extensions))) else [name + ext for ext in extensions]
     for folder in folders:
         # Anything relative depends on the current folder.
-        if os.path.splitdrive(folder)[0] and os.path.isabs(folder):
-            path = shutil.which(os.path.join(folder, name))
+        if not (os.path.splitdrive(folder)[0] and os.path.isabs(folder)):
+            continue
+        for candidate in names:
+            path = shutil.which(os.path.join(folder, candidate))
             if path:
                 return path
     return None

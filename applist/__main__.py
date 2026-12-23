@@ -11,6 +11,9 @@ from .cli import run_cli
 def main():
     argv = sys.argv[1:]
     if argv:
+        # App names hold characters some consoles can't show.
+        if sys.stdout:
+            sys.stdout.reconfigure(errors="backslashreplace")
         sys.exit(run_cli(argv))
     try:
         from .ui import AppListWindow
