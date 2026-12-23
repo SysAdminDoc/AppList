@@ -8,11 +8,14 @@ All notable changes to AppList will be documented in this file.
 - `--exact-versions` makes Winget and restore bundle exports ask for the versions you had. Without it winget installs the newest ones, as before.
 
 ### Fixed
+- AppList.exe opens its window again. The v1.8.0 download stopped at an error that ended in `KeyError: 'bg_input'`.
+- AppList.exe is built with PyInstaller 6.22.3. If you run the v1.8.0 exe as administrator, please update, because the PyInstaller it was built with had a flaw that could let another program on the PC run its own code with those rights ([GHSA-9fxf-4qw3-ghmr](https://github.com/pyinstaller/pyinstaller/security/advisories/GHSA-9fxf-4qw3-ghmr)).
 - `winget import` accepts the files AppList writes. Every earlier file was refused with "JSON file is not valid" because its date had no time zone. If you still have an old restore bundle, `--validate-bundle` says which line to change so you can use it.
 - Winget exports no longer include IDs that only exist on the old PC, or service names. One of those was enough to stop the whole import. Microsoft Store apps are now listed under the Store source.
 - `restore-commands.ps1` carries on when winget can't find a package.
 - The Winget export says how many rows it left out, in the window and on the command line.
 - `unmatched-skipped.md` lists every program you'll have to reinstall by hand. It used to skip one that shared its name with a program winget knew.
+- Running from source installs only the four packages AppList uses, on Python 3.11 or newer. The old list also brought in build tools, some of them with known security holes.
 
 ## [v1.9.1] - 2026-08-11
 

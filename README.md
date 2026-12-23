@@ -90,14 +90,16 @@ A Windows application inventory tool for scanning, cataloging, comparing, and ex
 
 ### Prerequisites
 - Windows 10/11
-- Python 3.8 or higher
+- Python 3.11 or higher
 
 ### Run the Application
 
 ```bash
 py -m pip install -r requirements.txt
-python AppList.py
+py AppList.py
 ```
+
+That installs the four packages AppList needs and what they depend on.
 
 Or double-click `AppList.py` in Windows Explorer after dependencies are installed.
 
@@ -146,7 +148,11 @@ powershell -ExecutionPolicy Bypass -File tools/verify_release_dependencies.ps1
 powershell -ExecutionPolicy Bypass -File tools/build_exe.ps1
 ```
 
-Dependencies are exact-pinned in `requirements.txt`. The release verifier creates a clean local virtual environment, installs the locked dependency set, runs `pip-audit` with fail-closed exit handling, runs tests, and imports the GUI against the pinned customtkinter version. The build script installs from the same lock file before creating an unsigned `dist/AppList.exe` with PyInstaller.
+`requirements.txt` holds what the app needs to run. `requirements-build.txt` holds PyInstaller and pip-audit, pinned with hashes. To change those, edit `requirements-build.in` and run the command written at its top.
+
+Both scripts need Python 3.13 and tell you how to get it if it's missing. They set up a clean environment first, so nothing from your own Python ends up in the exe. The verifier runs pip-audit on both files, then the tests.
+
+The build script makes an unsigned `dist/AppList.exe`, then starts it on a hidden desktop to check that `--version` works and the window opens and closes. If either check fails, the build fails and no checksum is written.
 
 ## Export Formats
 
