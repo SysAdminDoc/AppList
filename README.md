@@ -63,7 +63,7 @@ A Windows application inventory tool for scanning, cataloging, comparing, and ex
 - Right-click menu for copying details, opening folders and registry keys, and uninstalling
 - Group-by dropdown for Source, Publisher, Install Year, and Drive
 - Column chooser with persistent layout saved to AppData
-- Before-vs-After baseline compare mode
+- Baselines that hold the whole scan, whatever the filters show, and a comparison report you can copy or save
 - Diagnostics panel with durable scan log
 
 ### Export Options
@@ -83,6 +83,8 @@ A Windows application inventory tool for scanning, cataloging, comparing, and ex
 
 ### Diff / Compare
 - Compare two AppList JSON snapshots and report Added, Removed, and VersionChanged entries
+- In the window, **Tools > Compare with File** takes one snapshot to compare with your scan, or two to compare with each other. That's how you compare two PCs
+- The report says when a scan stopped early or a source failed, because apps from there look added or removed when they aren't
 - Run from CLI: `python AppList.py --diff old.json new.json`
 - Output to file: `python AppList.py --diff old.json new.json -o diff_report.txt`
 - Output as JSON: `python AppList.py --diff old.json new.json -o diff_report.json`
@@ -113,7 +115,7 @@ Or double-click `AppList.py` in Windows Explorer after dependencies are installe
 5. Right-click any item for context menu actions
 6. Double-click to open the install location
 7. Open the **Export** menu to save the filtered view as a report, a package list, a restore bundle or a script. Turn on **Use Exact Winget Versions** there to get the versions you have now instead of the newest ones
-8. Use the **Tools** menu to pick columns, save a baseline, compare against it, or see what each scan source reported
+8. Use the **Tools** menu to pick columns, save a baseline, compare it or another PC's export with your scan, or see what each scan source reported
 9. Enable **Redact machine data** beside the Export menu before sharing an artifact; it removes host/account/profile metadata, registry and uninstall details, hashes, VirusTotal URLs, and diagnostic payloads from every writer
 
 ### CLI Mode

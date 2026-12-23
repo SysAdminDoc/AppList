@@ -208,7 +208,7 @@ def run_cli(argv: List[str]) -> int:
         old_path, new_path = args.diff
         try:
             diff = diff_json_snapshots(old_path, new_path, redacted=args.redact)
-        except (OSError, json.JSONDecodeError, KeyError, TypeError) as e:
+        except (OSError, ValueError, KeyError, TypeError) as e:
             print(f"Error reading snapshots: {e}", file=sys.stderr)
             return 1
 

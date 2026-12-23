@@ -5,6 +5,7 @@ All notable changes to AppList will be documented in this file.
 ## Unreleased
 
 ### Added
+- "Compare with File" in the Tools menu compares your scan with a saved AppList JSON export, or two exports with each other, so you can compare two PCs.
 - winget packages that no other source lists get a row of their own on every PC. That used to need the `Microsoft.WinGet.Client` module.
 - `--exact-versions` makes Winget and restore bundle exports ask for the versions you had. Without it winget installs the newest ones, as before.
 - The Export menu has a "Use Exact Winget Versions" switch, which only the command line had before.
@@ -13,6 +14,8 @@ All notable changes to AppList will be documented in this file.
 - `--validate-bundle` finds files that were changed, added or lost since the bundle was made, and restore files that don't match the inventory. It also refuses zips with links, duplicates, oversized files or names that could land outside the folder. Older bundles still pass, with a warning that they carry no checksums.
 
 ### Changed
+- Comparison reports and scan diagnostics open in a panel in the window, where you can copy or save them.
+- A comparison says when either scan stopped early or a source failed on one side. Apps from that source look added or removed even if nothing changed.
 - A winget package is matched to a program by where it's installed, not by what it's called. When only the name fits, the Winget ID column says "(name match)", and the install and removal scripts leave that program for you to check. The JSON schema is now 1.4.
 - Install, removal and restore scripts all start as a dry run. Add `-Run` to make changes. The removal script also needs `-AllowPackageManagers` before it uses winget, Chocolatey, Scoop or pip.
 - Exports moved into one Export menu. Columns, baselines and diagnostics are in a Tools menu beside it.
@@ -21,6 +24,9 @@ All notable changes to AppList will be documented in this file.
 - The PowerShell install script gets the newest version of each winget package. Add `--exact-versions` for the versions you had.
 
 ### Fixed
+- Save Baseline and Compare with Baseline use every scanned app. With a search or filter on, they used to save only the rows you could see, and the next comparison listed the rest as added.
+- The comparison report shows every change. It used to stop at 2,000 characters.
+- `--diff` explains when a file isn't an AppList export.
 - Two programs with the same name no longer share one winget ID, which could have put the wrong one in an install or removal script. Services, scheduled tasks and other rows that aren't programs don't get IDs at all.
 - Microsoft Store apps get their winget IDs, so winget exports and restore bundles include them.
 - With two versions of a program installed, only the older one shows an update.

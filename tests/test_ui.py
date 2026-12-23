@@ -223,6 +223,131 @@ class ScanTests(unittest.TestCase):
         self.assertEqual(log["diagnostics"][0]["status"], "cancelled")
 
 
+class ComparisonTests(unittest.TestCase):
+    """Baselines and comparisons, with only the table's widgets left out."""
+
+    def _window(self, names, folder, shown=None, problem="", diagnostics=()):
+        apps = [Application(name=name, version="1.0") for name in names]
+        window = mock.Mock(
+            applications=apps, filtered_apps=apps if shown is None else [a for a in apps if a.name in shown],
+            scan_diagnostics=list(diagnostics), shown_scan=ScanResult(apps, list(diagnostics), problem),
+            _baseline_path=str(Path(folder) / "AppList" / "baseline.json"),
+        )
+        window.redact_exports_var.get.return_value = False
+        for name in ("_save_baseline", "_compare_baseline", "_compare_files", "_compare_snapshots"):
+            setattr(window, name, getattr(AppListWindow, name).__get__(window))
+        return window
+
+    def _report(self, window):
+        window._show_report.assert_called_once()
+        return window._show_report.call_args.args[1]
+
+    def _pick(self, window, *paths):
+        with mock.patch("applist.ui.filedialog.askopenfilenames", return_value=paths), \
+                mock.patch("applist.ui.messagebox") as box:
+            window._compare_files()
+        return box
+
+    def test_filters_change_neither_the_baseline_nor_the_comparison(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self._window(["Alpha", "Beta", "Gamma"], tmp, shown=[])._save_baseline()
+            saved = json.loads((Path(tmp) / "AppList" / "baseline.json").read_text(encoding="utf-8"))
+            self.assertEqual([app["name"] for app in saved["applications"]], ["Alpha", "Beta", "Gamma"])
+
+            for shown in (None, ["Beta"], []):
+                with self.subTest(shown=shown):
+                    window = self._window(["Beta", "Gamma", "Delta"], tmp, shown=shown)
+                    window._compare_baseline()
+                    report = self._report(window)
+                    self.assertIn("+1 added, -1 removed, ~0 version changed", report)
+                    self.assertIn("+ Delta v1.0", report)
+                    self.assertIn("- Alpha v1.0", report)
+
+    def test_a_baseline_that_cannot_be_written_leaves_the_old_one(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch("applist.ui.messagebox") as box:
+            window = self._window(["Alpha"], tmp)
+            window._save_baseline()
+            before = Path(window._baseline_path).read_bytes()
+            with mock.patch("applist.exports.json.dump", side_effect=OSError("The disk is full")):
+                window._save_baseline()
+
+            box.showerror.assert_called_once()
+            self.assertEqual(Path(window._baseline_path).read_bytes(), before)
+
+    def test_the_whole_report_opens_however_long_it_is(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self._window(["Alpha"], tmp)._save_baseline()
+            names = [f"Contoso Program {number:03d}" for number in range(300)]
+            window = self._window(names, tmp)
+            window._compare_baseline()
+
+            report = self._report(window)
+            self.assertTrue(all(name in report for name in names))
+
+    def test_two_files_compare_with_each_other_oldest_first(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            paths = []
+            for name, machine, day in (("b.json", "PC-NEW", "02"), ("a.json", "PC-OLD", "01")):
+                path = Path(tmp) / name
+                path.write_text(json.dumps({
+                    "machine": machine, "generated": f"2026-12-{day}T10:00:00",
+                    "applications": [{"name": f"Only on {machine}"}],
+                }), encoding="utf-8")
+                paths.append(str(path))
+            window = self._window([], tmp)  # No scan has run.
+
+            self._pick(window, *paths)
+
+            report = self._report(window)
+            self.assertLess(report.index("PC-OLD"), report.index("PC-NEW"))
+            self.assertIn("+ Only on PC-NEW", report)
+            self.assertIn("- Only on PC-OLD", report)
+
+    def test_one_file_compares_with_the_scan_and_says_when_that_is_partial(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "other.json"
+            path.write_text(json.dumps({"applications": [{"name": "Alpha"}, {"name": "Beta"}]}), encoding="utf-8")
+            stopped = [
+                ScanDiagnostic("Scan", "cancelled", 1, warnings=["The scan was cancelled. This inventory is partial."]),
+                ScanDiagnostic("Services", "cancelled"),
+            ]
+            window = self._window(["Alpha"], tmp, problem="The scan was cancelled", diagnostics=stopped)
+
+            self._pick(window, str(path))
+
+            report = self._report(window)
+            self.assertIn("New: the scan in this window", report)
+            self.assertIn("PARTIAL: The scan was cancelled.", report)
+            self.assertIn("Has nothing from: Services (cancelled)", report)
+
+    def test_files_that_cannot_be_compared_are_explained(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            other = Path(tmp) / "packages.json"
+            other.write_text('{"Sources": []}', encoding="utf-8")
+            good = Path(tmp) / "good.json"
+            good.write_text('{"applications": []}', encoding="utf-8")
+
+            window = self._window(["Alpha"], tmp)
+            box = self._pick(window, str(other))
+            self.assertIn("packages.json isn't an AppList JSON export", box.showerror.call_args.args[1])
+            box = self._pick(window, str(good), str(good), str(good))
+            box.showwarning.assert_called_once()
+            window._show_report.assert_not_called()
+
+            empty = self._window([], tmp)
+            box = self._pick(empty, str(good))
+            self.assertIn("no scan in the window", box.showwarning.call_args.args[1])
+            empty._show_report.assert_not_called()
+
+    def test_saving_a_baseline_needs_a_full_scan_but_no_visible_rows(self):
+        for shown, expected in ((None, "disabled"), (ScanResult([], []), "normal")):
+            with self.subTest(shown=shown):
+                window = mock.Mock(shown_scan=shown)
+                AppListWindow._set_export_buttons_enabled(window, False)
+                window.export_button.configure.assert_called_once_with(state="disabled")
+                window.tools_menu.entryconfigure.assert_any_call("Save Baseline", state=expected)
+
+
 class UninstallTests(unittest.TestCase):
     MSI = "MsiExec.exe /X{12345678-90AB-CDEF-1234-567890ABCDEF}"
 
@@ -335,7 +460,7 @@ class ToolbarTests(unittest.TestCase):
         for menu, expected in (
             (window.export_menu, exports),
             (window.tools_menu, [window._show_column_chooser, window._save_baseline,
-                                 window._compare_baseline, window._show_diagnostics]),
+                                 window._compare_baseline, window._compare_files, window._show_diagnostics]),
         ):
             commands = [call.kwargs["command"] for call in menu.add_command.call_args_list]
             self.assertCountEqual([id(command) for command in commands], [id(command) for command in expected])

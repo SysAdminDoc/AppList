@@ -11,6 +11,7 @@ from applist import JSON_SCHEMA_VERSION
 from applist.exports import (
     count_without_winget_package,
     diff_json_snapshots,
+    write_diff_report,
     get_markdown_groups,
     redact_applications,
     validate_restore_bundle,
@@ -248,6 +249,45 @@ class ExportTests(unittest.TestCase):
             self.assertEqual(diff["added"][0]["name"], "Added")
             self.assertEqual(diff["removed"][0]["name"], "Removed")
             self.assertEqual(diff["version_changed"][0]["name"], "Alpha")
+
+    def _diff(self, old, new):
+        with tempfile.TemporaryDirectory() as tmp:
+            paths = []
+            for name, data in (("old.json", old), ("new.json", new)):
+                paths.append(str(Path(tmp) / name))
+                Path(paths[-1]).write_text(json.dumps(data), encoding="utf-8-sig")
+            return diff_json_snapshots(*paths)
+
+    def test_diff_names_sources_only_one_snapshot_has(self):
+        def snapshot(**statuses):
+            return {"applications": [], "diagnostics": [
+                {"source": source.replace("_", " "), "status": status, "row_count": rows, "warnings": []}
+                for source, (status, rows) in statuses.items()
+            ]}
+
+        diff = self._diff(
+            snapshot(Services=("failed", 0), Drivers=("skipped", 0), Microsoft_Store=("warning", 12)),
+            snapshot(Services=("ok", 90), Drivers=("skipped", 0), Scheduled_Tasks=("warning", 0)),
+        )
+
+        self.assertEqual(diff["old_snapshot"]["missing_sources"], {"Services": "failed"})
+        self.assertEqual(diff["new_snapshot"]["missing_sources"], {"Scheduled Tasks": "failed"})
+        report = write_diff_report(diff)
+        self.assertIn("Has nothing from: Services (failed)\n     Apps from there can show as added", report)
+        self.assertIn("Has nothing from: Scheduled Tasks (failed)\n     Apps from there can show as removed", report)
+
+    def test_diff_says_when_a_scan_stopped_early(self):
+        partial = {"applications": [], "diagnostics": [
+            {"source": "Scan", "status": "cancelled", "warnings": ["The scan was cancelled. This inventory is partial."]},
+        ]}
+        report = write_diff_report(self._diff(partial, {"applications": []}))
+        self.assertEqual(report.count("PARTIAL: The scan was cancelled. This inventory is partial."), 1)
+        self.assertLess(report.index("PARTIAL"), report.index("New:"))
+
+    def test_diff_refuses_files_that_are_not_snapshots(self):
+        for other in ([], {"Sources": []}, {"applications": {"name": "Alpha"}}, {"applications": ["Alpha"]}):
+            with self.subTest(other=other), self.assertRaisesRegex(ValueError, "new.json isn't an AppList JSON export"):
+                self._diff({"applications": []}, other)
 
     def test_diff_uses_provenance_identity_for_same_name_rows(self):
         with tempfile.TemporaryDirectory() as tmp:

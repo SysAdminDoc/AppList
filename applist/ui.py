@@ -41,7 +41,9 @@ from .exports import (
     write_powershell_export,
     write_removal_script_export,
     write_restore_bundle_export,
-    diff_json_snapshots,
+    build_snapshot,
+    diff_snapshots,
+    load_snapshot,
     write_diff_report,
 )
 
@@ -721,6 +723,7 @@ class AppListWindow(ctk.CTk):
         self.tools_menu.add_separator()
         self.tools_menu.add_command(label="Save Baseline", command=self._save_baseline)
         self.tools_menu.add_command(label="Compare with Baseline", command=self._compare_baseline)
+        self.tools_menu.add_command(label="Compare with File", command=self._compare_files)
         self.tools_menu.add_separator()
         self.tools_menu.add_command(label="Scan Diagnostics", command=self._show_diagnostics)
         self.tools_button = SecondaryButton(
@@ -873,6 +876,8 @@ class AppListWindow(ctk.CTk):
         )
         self.empty_action.pack(padx=28, pady=(0, 24))
 
+        self._create_report_panel(content_frame)
+
         # Context menu
         self.context_menu = self._create_menu()
         self.context_menu.add_command(label="Copy Name", command=self._copy_name)
@@ -890,6 +895,35 @@ class AppListWindow(ctk.CTk):
 
         self.tree.bind("<Button-3>", self._show_context_menu)
         self.tree.bind("<Double-1>", self._on_double_click)
+
+    def _create_report_panel(self, parent):
+        """Create the panel that covers the table while a report is open."""
+        self.report_frame = ctk.CTkFrame(parent, fg_color=COLORS["bg_card"], corner_radius=0)
+        header = ctk.CTkFrame(self.report_frame, fg_color="transparent")
+        header.pack(fill="x", padx=12, pady=(10, 8))
+        self.report_title = ctk.CTkLabel(
+            header, text="",
+            font=ctk.CTkFont(family="Segoe UI", size=15, weight="bold"),
+            text_color=COLORS["text_primary"],
+        )
+        self.report_title.pack(side="left")
+        for text, command in (
+            ("Close", self._close_report), ("Save As", self._save_report), ("Copy", self._copy_report),
+        ):
+            SecondaryButton(header, text=text, width=88, command=command).pack(side="right", padx=(6, 0))
+        self.report_text = ctk.CTkTextbox(
+            self.report_frame, wrap="word",
+            font=ctk.CTkFont(family="Consolas", size=12),
+            fg_color=COLORS["bg_primary"], text_color=COLORS["text_primary"],
+            border_width=1, border_color=COLORS["border_subtle"],
+        )
+        self.report_text.pack(fill="both", expand=True, padx=12, pady=(0, 12))
+        self.report_text.bind("<Escape>", lambda _event: self._close_report())
+        # Someone who changes a filter wants to see the table.
+        for choice in (
+            self.search_var, self.filter_var, self.source_filter_var, self.upgrade_filter_var, self.group_by_var,
+        ):
+            choice.trace_add("write", lambda *_: self._close_report())
 
     def _create_status_bar(self):
         """Create the status bar at the bottom."""
@@ -945,9 +979,9 @@ class AppListWindow(ctk.CTk):
     def _set_export_buttons_enabled(self, enabled: bool):
         state = "normal" if enabled else "disabled"
         self.export_button.configure(state=state)
-        # Comparing half a scan would report everything it missed as removed.
-        if self.shown_scan is not None and not self.shown_scan.complete:
-            state = "disabled"
+        # Baselines hold the whole scan, so filters don't matter. Half a scan
+        # would report everything it missed as removed.
+        state = "normal" if self.shown_scan is not None and self.shown_scan.complete else "disabled"
         self.tools_menu.entryconfigure("Save Baseline", state=state)
         self.tools_menu.entryconfigure("Compare with Baseline", state=state)
         self.tools_menu.entryconfigure("Scan Diagnostics", state="normal" if self.scan_diagnostics else "disabled")
@@ -992,6 +1026,7 @@ class AppListWindow(ctk.CTk):
         self._set_status_tone(tone)
         self.empty_state_frame.place(relx=0.5, rely=0.52, anchor="center")
         self.empty_state_frame.lift()
+        self.report_frame.lift()  # An open report stays on top.
 
     def _hide_empty_state(self):
         self.empty_state_frame.place_forget()
@@ -1874,53 +1909,69 @@ class AppListWindow(ctk.CTk):
                 f"Key copied to clipboard:\n{reg_key}")
 
     def _save_baseline(self):
-        if not self._ensure_exportable_rows():
+        """Save every scanned row, whatever the filters show."""
+        if not self.applications:
+            self._update_status("Run a scan before saving a baseline.")
             return
+        unfinished = f"{self._baseline_path}.tmp"
         try:
             os.makedirs(os.path.dirname(self._baseline_path), exist_ok=True)
-            write_json_export(self.filtered_apps, self._baseline_path, self.scan_diagnostics)
-            self._update_status(f"Baseline saved ({len(self.filtered_apps)} apps).")
-            messagebox.showinfo("Baseline Saved",
-                f"Snapshot saved to:\n{self._baseline_path}\n\n"
-                f"{len(self.filtered_apps)} applications captured.\n"
-                "Run a new scan after changes, then pick Compare with Baseline in the Tools menu.")
+            write_json_export(self.applications, unfinished, self.scan_diagnostics)
+            os.replace(unfinished, self._baseline_path)
         except OSError as e:
+            self._update_status("The baseline wasn't saved.")
             messagebox.showerror("Baseline Error", f"Failed to save baseline:\n{e}")
+            return
+        self._update_status(
+            f"Baseline saved with all {len(self.applications)} apps. "
+            "Scan again after a change, then pick Compare with Baseline."
+        )
 
     def _compare_baseline(self):
-        if not self._ensure_exportable_rows():
-            return
         if not os.path.isfile(self._baseline_path):
             messagebox.showwarning("No Baseline",
                 "No baseline snapshot found.\n\n"
                 "Pick Save Baseline in the Tools menu first.")
             return
-        import tempfile
-        tmp_path = None
+        self._compare_snapshots([self._baseline_path])
+
+    def _compare_files(self):
+        paths = filedialog.askopenfilenames(
+            title="Pick one snapshot to compare with this scan, or two to compare with each other",
+            filetypes=[("AppList JSON", "*.json"), ("All Files", "*.*")],
+        )
+        if not paths:
+            return
+        if len(paths) > 2 or (len(paths) == 1 and not self.applications):
+            messagebox.showwarning("Compare with File",
+                "Pick one JSON export to compare with the scan in this window, "
+                "or two to compare with each other."
+                + ("" if self.applications else "\n\nThere's no scan in the window yet."))
+            return
+        self._compare_snapshots(list(paths))
+
+    def _compare_snapshots(self, paths: List[str]):
+        """Compare two saved snapshots, or one with the scan in the window."""
         try:
-            with tempfile.NamedTemporaryFile(mode="w", suffix=".json", delete=False, encoding="utf-8") as tmp:
-                tmp_path = tmp.name
-            write_json_export(self.filtered_apps, tmp_path, self.scan_diagnostics)
-            diff = diff_json_snapshots(self._baseline_path, tmp_path)
-            report = write_diff_report(diff)
-            s = diff["summary"]
-            self._update_status(
-                f"Diff: +{s['added']} added, -{s['removed']} removed, ~{s['version_changed']} changed"
-            )
-            messagebox.showinfo("Before vs After", report[:2000])
-        except (OSError, json.JSONDecodeError) as e:
-            messagebox.showerror("Compare Error", f"Failed to compare:\n{e}")
-        finally:
-            if tmp_path:
-                try:
-                    os.unlink(tmp_path)
-                except OSError:
-                    pass
+            snapshots = [(load_snapshot(path), path) for path in paths]
+        except (OSError, ValueError) as e:
+            messagebox.showerror("Compare Error", f"That snapshot can't be read:\n{e}")
+            return
+        if len(snapshots) == 1:
+            current = build_snapshot(self.applications, self.scan_diagnostics)
+            current["generated"] = self.shown_scan.finished.isoformat()
+            snapshots.append((current, "the scan in this window"))
+        else:
+            snapshots.sort(key=lambda snapshot: str(snapshot[0].get("generated", "")))
+        (old, old_label), (new, new_label) = snapshots
+        diff = diff_snapshots(old, new, old_label, new_label, redacted=self.redact_exports_var.get())
+        s = diff["summary"]
+        self._update_status(
+            f"Diff: +{s['added']} added, -{s['removed']} removed, ~{s['version_changed']} changed"
+        )
+        self._show_report("Before vs After", write_diff_report(diff), "AppList_Comparison")
 
     def _show_diagnostics(self):
-        if not self.scan_diagnostics:
-            messagebox.showinfo("Diagnostics", "No scan diagnostics available. Run a scan first.")
-            return
         lines = []
         for d in self.scan_diagnostics:
             status_icon = {"ok": "✓", "skipped": "—", "cancelled": "—", "warning": "⚠", "failed": "✗"}.get(d.status, "?")
@@ -1932,7 +1983,40 @@ class AppListWindow(ctk.CTk):
             lines.append(line)
             for w in d.warnings:
                 lines.append(f"    {w}")
-        messagebox.showinfo("Scan Diagnostics", "\n".join(lines))
+        self._show_report("Scan Diagnostics", "\n".join(lines) + "\n", "AppList_Diagnostics")
+
+    def _show_report(self, title: str, text: str, file_stem: str):
+        """Open a report over the table. It stays until it's closed or the filters change."""
+        self.report_title.configure(text=title)
+        self.report_file_stem = file_stem
+        self.report_text.configure(state="normal")
+        self.report_text.delete("1.0", "end")
+        self.report_text.insert("1.0", text)
+        self.report_text.configure(state="disabled")
+        self.report_frame.place(in_=self.tree_frame, relx=0, rely=0, relwidth=1, relheight=1)
+        self.report_frame.lift()
+        self.report_text.focus_set()
+
+    def _close_report(self):
+        self.report_frame.place_forget()
+
+    def _copy_report(self):
+        self._copy_to_clipboard(self.report_text.get("1.0", "end-1c"), "Report")
+
+    def _save_report(self):
+        filepath = filedialog.asksaveasfilename(
+            defaultextension=".txt", filetypes=[("Text Files", "*.txt"), ("All Files", "*.*")],
+            initialfile=export_filename(self.report_file_stem, ".txt", None), title="Save Report",
+        )
+        if not filepath:
+            return
+        try:
+            with open(filepath, "w", encoding="utf-8") as f:
+                f.write(self.report_text.get("1.0", "end-1c"))
+            self._update_status(f"Report saved to {filepath}.")
+        except OSError as e:
+            self._update_status("The report wasn't saved.")
+            messagebox.showerror("Save Error", f"Failed to save the report:\n{e}")
 
     def _save_scan_log(self, result: ScanResult):
         try:

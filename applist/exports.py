@@ -29,6 +29,7 @@ from .commands import (
     restore_method,
     winget_source,
 )
+from .constants import SCAN_SOURCES
 from .models import Application, ScanDiagnostic, application_identity
 
 
@@ -328,18 +329,17 @@ def write_markdown_export(
             f.write("\n")
 
 
-def write_json_export(
+def build_snapshot(
     apps: List[Application],
-    filepath: str,
     diagnostics: Optional[List[ScanDiagnostic]] = None,
     *,
     redacted: bool = False,
-):
-    """Write applications to AppList JSON."""
+) -> Dict[str, Any]:
+    """Return what AppList JSON holds for these applications."""
     apps = _prepare_export_apps(apps, redacted)
     diagnostics = _prepare_export_diagnostics(diagnostics, redacted)
     hostname = _export_machine_label(redacted)
-    export_data = {
+    snapshot = {
         "schema": f"AppList/{JSON_SCHEMA_VERSION}",
         "generated": datetime.now().isoformat(),
         "machine": hostname,
@@ -348,9 +348,21 @@ def write_json_export(
         "applications": [app.to_dict() for app in apps],
     }
     if _has_reportable_diagnostics(diagnostics):
-        export_data["diagnostics"] = _diagnostic_dicts(diagnostics)
+        snapshot["diagnostics"] = _diagnostic_dicts(diagnostics)
+    return snapshot
+
+
+def write_json_export(
+    apps: List[Application],
+    filepath: str,
+    diagnostics: Optional[List[ScanDiagnostic]] = None,
+    *,
+    redacted: bool = False,
+):
+    """Write applications to AppList JSON."""
+    snapshot = build_snapshot(apps, diagnostics, redacted=redacted)
     with open(filepath, "w", encoding="utf-8") as f:
-        json.dump(export_data, f, indent=2, ensure_ascii=False)
+        json.dump(snapshot, f, indent=2, ensure_ascii=False)
 
 
 _WINGET_SOURCE_DETAILS = {
@@ -724,18 +736,53 @@ def _redact_export_record(record: Dict[str, Any]) -> Dict[str, Any]:
     return sanitized
 
 
+def load_snapshot(path: str) -> Dict[str, Any]:
+    """Read an AppList JSON export, or raise ValueError when the file is something else."""
+    with open(path, encoding="utf-8-sig") as f:
+        data = json.load(f)
+    records = data.get("applications") if isinstance(data, dict) else None
+    if not isinstance(records, list) or not all(isinstance(record, dict) for record in records):
+        raise ValueError(f"{os.path.basename(path)} isn't an AppList JSON export.")
+    return data
+
+
+def _scan_gaps(snapshot: Dict[str, Any]) -> Tuple[str, Dict[str, str]]:
+    """Return why a snapshot's scan stopped early, and each source it has no rows from."""
+    problem = ""
+    missing = {}
+    for diagnostic in snapshot.get("diagnostics") or []:
+        source, status = diagnostic.get("source", ""), diagnostic.get("status", "")
+        if source == "Scan":
+            problem = " ".join(diagnostic.get("warnings") or []) or f"The scan was {status}."
+        elif source in SCAN_SOURCES.values():
+            if status in {"skipped", "cancelled", "failed"}:
+                missing[source] = status
+            elif status == "warning" and not diagnostic.get("row_count"):
+                missing[source] = "failed"
+    return problem, missing
+
+
 def diff_json_snapshots(
     old_path: str,
     new_path: str,
     *,
     redacted: bool = False,
 ) -> Dict[str, Any]:
-    """Compare two AppList JSON snapshots and return Added/Removed/VersionChanged report."""
-    with open(old_path, encoding="utf-8") as f:
-        old_data = json.load(f)
-    with open(new_path, encoding="utf-8") as f:
-        new_data = json.load(f)
+    """Compare two AppList JSON files and return Added/Removed/VersionChanged report."""
+    return diff_snapshots(
+        load_snapshot(old_path), load_snapshot(new_path), old_path, new_path, redacted=redacted
+    )
 
+
+def diff_snapshots(
+    old_data: Dict[str, Any],
+    new_data: Dict[str, Any],
+    old_label: str,
+    new_label: str,
+    *,
+    redacted: bool = False,
+) -> Dict[str, Any]:
+    """Compare two snapshots. The labels say in the report where each came from."""
     def index_snapshot(records: List[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
         indexed: Dict[str, Dict[str, Any]] = {}
         duplicate_counts: Dict[str, int] = {}
@@ -750,8 +797,8 @@ def diff_json_snapshots(
             indexed[key] = normalized
         return indexed
 
-    old_records = old_data.get("applications", [])
-    new_records = new_data.get("applications", [])
+    old_records = old_data["applications"]
+    new_records = new_data["applications"]
     old_apps = index_snapshot(old_records)
     new_apps = index_snapshot(new_records)
 
@@ -780,20 +827,29 @@ def diff_json_snapshots(
         if identity not in new_apps:
             removed.append(app)
 
+    old_problem, old_missing = _scan_gaps(old_data)
+    new_problem, new_missing = _scan_gaps(new_data)
+    # A source neither side has rows from can't make a difference.
+    neither = old_missing.keys() & new_missing.keys()
+
     result = {
         "schema": f"AppList-Diff/{APP_VERSION}",
         "generated": datetime.now().isoformat(),
         "old_snapshot": {
-            "file": old_path,
+            "file": old_label,
             "machine": old_data.get("machine", ""),
             "generated": old_data.get("generated", ""),
             "total": old_data.get("total", len(old_records)),
+            "problem": old_problem,
+            "missing_sources": {source: why for source, why in old_missing.items() if source not in neither},
         },
         "new_snapshot": {
-            "file": new_path,
+            "file": new_label,
             "machine": new_data.get("machine", ""),
             "generated": new_data.get("generated", ""),
             "total": new_data.get("total", len(new_records)),
+            "problem": new_problem,
+            "missing_sources": {source: why for source, why in new_missing.items() if source not in neither},
         },
         "summary": {
             "added": len(added),
@@ -808,6 +864,7 @@ def diff_json_snapshots(
         for snapshot in (result["old_snapshot"], result["new_snapshot"]):
             snapshot["file"] = "<REDACTED_PATH>"
             snapshot["machine"] = "Redacted"
+            snapshot["problem"] = _redact_text(snapshot["problem"])
         result["added"] = [_redact_export_record(record) for record in result["added"]]
         result["removed"] = [_redact_export_record(record) for record in result["removed"]]
         result["version_changed"] = [
@@ -823,10 +880,17 @@ def write_diff_report(diff: Dict[str, Any], filepath: Optional[str] = None) -> s
     lines.append("AppList Diff Report")
     lines.append(f"Generated: {diff['generated']}")
     lines.append("")
-    lines.append(f"Old: {diff['old_snapshot']['file']} ({diff['old_snapshot']['machine']}, "
-                 f"{diff['old_snapshot']['total']} apps, {diff['old_snapshot']['generated']})")
-    lines.append(f"New: {diff['new_snapshot']['file']} ({diff['new_snapshot']['machine']}, "
-                 f"{diff['new_snapshot']['total']} apps, {diff['new_snapshot']['generated']})")
+    for title, snapshot, effect in (
+        ("Old", diff["old_snapshot"], "added"), ("New", diff["new_snapshot"], "removed"),
+    ):
+        lines.append(f"{title}: {snapshot['file']} ({snapshot['machine']}, "
+                     f"{snapshot['total']} apps, {snapshot['generated']})")
+        if snapshot["problem"]:
+            lines.append(f"     PARTIAL: {snapshot['problem']}")
+        if snapshot["missing_sources"]:
+            sources = ", ".join(f"{source} ({why})" for source, why in snapshot["missing_sources"].items())
+            lines.append(f"     Has nothing from: {sources}")
+            lines.append(f"     Apps from there can show as {effect} without having changed.")
     lines.append("")
     lines.append(f"Summary: +{diff['summary']['added']} added, "
                  f"-{diff['summary']['removed']} removed, "
