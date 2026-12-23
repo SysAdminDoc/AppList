@@ -934,15 +934,15 @@ class ExportTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 write_removal_script_export(apps, str(path))
 
-    def test_csv_export_includes_startup_impact_column(self):
-        apps = [Application(name="OneDrive", app_type="Startup", startup_impact="High")]
+    def test_csv_export_includes_startup_hint_column(self):
+        apps = [Application(name="OneDrive", app_type="Startup", startup_hint="Often heavy")]
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "apps.csv"
             write_csv_export(apps, str(path))
             with open(path, newline="", encoding="utf-8-sig") as f:
                 rows = list(csv.reader(f))
-        self.assertEqual(rows[0][-1], "Startup Impact")
-        self.assertEqual(rows[1][-1], "High")
+        self.assertEqual(rows[0][-1], "Startup Hint")
+        self.assertEqual(rows[1][-1], "Often heavy")
 
     def test_every_report_says_where_a_last_used_date_comes_from(self):
         app = Application(name="Notes", last_used_date="2026-06-27 14:30:05", last_used_source="Prefetch")

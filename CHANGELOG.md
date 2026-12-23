@@ -18,6 +18,8 @@ All notable changes to AppList will be documented in this file.
 - `--validate-bundle` finds files that were changed, added or lost since the bundle was made, and restore files that don't match the inventory. It also refuses zips with links, duplicates, oversized files or names that could land outside the folder. Older bundles still pass, with a warning that they carry no checksums.
 
 ### Changed
+- Startup items have a State column that says Enabled or Disabled, the way Task Manager shows them. Entries you had switched off used to look the same as the rest. The column is in every export too.
+- The Startup Impact column is now Startup Hint, and `startup_impact` is `startup_hint` in the JSON. It says "Often heavy" when the name matches a list of programs known to slow down signing in, and stays empty for the rest. It never measured anything, so it doesn't rate them High or Low anymore.
 - Windows features go by the names you see in Windows, such as "Hyper-V Platform". The name that `Enable-WindowsOptionalFeature` wants is in the Service Name column of the CSV and JSON exports.
 - `--compliance` shows the version of every install it finds, on screen and in the report. It exits with 2, not 1, when it can't use the file, and an empty list is an error now instead of a pass.
 - A leftover folder takes its name, version and publisher from the program inside it, so `nodejs` reads "Node.js 24.22.3". The "[Folder]" prefix is gone, since the Type column already says it.
@@ -37,6 +39,7 @@ All notable changes to AppList will be documented in this file.
 
 ### Fixed
 - A normal scan lists the Windows features you have turned on. Before, that took administrator rights and the list was empty without them.
+- Startup items from 32-bit programs are listed. Windows keeps them in a separate Run key that AppList didn't read.
 - Scheduled tasks say "Ready", "Running" or "Queued" where they used to show a number.
 - Drivers show their version and their date in separate columns, with the date as year, month and day. When Windows still has older packages of a driver, you get the newest one, not whichever came first. This works on PCs that aren't in English too.
 - Drivers, services and scheduled tasks from Dell, HP and others are no longer marked as OEM bloatware. Only programs and Store apps can be.

@@ -223,6 +223,8 @@ def write_txt_export(
                 f.write(f"       Signature Kind:   {app.signature_kind}\n")
             if app.entry_path:
                 f.write(f"       Entry Path:       {app.entry_path}\n")
+            if app.state:
+                f.write(f"       State:            {app.state}\n")
             if app.uninstall_registry_key:
                 f.write(f"       Registry Key:     {app.uninstall_registry_key}\n")
             if app.uninstall_command:
@@ -281,7 +283,8 @@ def write_csv_export(apps: List[Application], filepath: str, *, redacted: bool =
             "Signature Kind",
             "Entry Path",
             "Last Used Source",
-            "Startup Impact",
+            "State",
+            "Startup Hint",
         ])
         for app in apps:
             writer.writerow(app.to_export_row())
@@ -343,7 +346,7 @@ def write_markdown_export(
         consistency = app.consistency_status.replace("|", "\\|")
         return (
             f"| {i} | {name} | {pub} | {app.version} | {app.install_date} | "
-            f"{app.last_used} | {app.estimated_size} | {wid} | {app.sha256_hash} | {vt_link} | {consistency} |\n"
+            f"{app.last_used} | {app.estimated_size} | {wid} | {app.sha256_hash} | {vt_link} | {consistency} | {app.state} |\n"
         )
 
     with open(filepath, "w", encoding="utf-8") as f:
@@ -370,8 +373,8 @@ def write_markdown_export(
             if not group:
                 continue
             f.write(f"## {group_name} ({len(group)})\n\n")
-            f.write("| # | Name | Publisher | Version | Install Date | Last Used | Size | Winget ID | SHA-256 | VirusTotal | Consistency |\n")
-            f.write("|---|------|-----------|---------|--------------|-----------|------|-----------|---------|------------|-------------|\n")
+            f.write("| # | Name | Publisher | Version | Install Date | Last Used | Size | Winget ID | SHA-256 | VirusTotal | Consistency | State |\n")
+            f.write("|---|------|-----------|---------|--------------|-----------|------|-----------|---------|------------|-------------|-------|\n")
             for i, app in enumerate(group, 1):
                 f.write(_md_row(i, app))
             f.write("\n")
@@ -1125,6 +1128,7 @@ def write_html_export(
             f"<td>{html_mod.escape(app.location)}</td>"
             f"<td>{html_mod.escape(app.measured_size)}</td>"
             f"<td>{html_mod.escape(app.bloatware)}</td>"
+            f"<td>{html_mod.escape(app.state)}</td>"
             f"</tr>"
         )
     table_body = "\n".join(rows_html)
@@ -1241,6 +1245,7 @@ a:hover {{ text-decoration: underline; }}
   <th onclick="sortTable(15)">Location</th>
   <th onclick="sortTable(16)">Measured Size</th>
   <th onclick="sortTable(17)">Bloatware</th>
+  <th onclick="sortTable(18)">State</th>
 </tr></thead>
 <tbody>
 {table_body}

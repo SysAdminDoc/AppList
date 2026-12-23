@@ -152,9 +152,10 @@ APP_TYPES = {
 }
 TYPE_FILTERS = ["All Types", *APP_TYPES]
 
-# Known heavy startup entries (folded in from SoftwareScannerGUI's impact rating).
-# Matched as substrings against the normalized startup entry name/command.
-STARTUP_HIGH_IMPACT = {
+# Programs that often slow down signing in (folded in from SoftwareScannerGUI).
+# Matched as substrings against the normalized startup entry name/command, so a
+# match is a guess from the name and says nothing about this PC.
+OFTEN_HEAVY_AT_STARTUP = {
     "teams", "onedrive", "dropbox", "googledrive", "backupandsync", "steam",
     "epicgames", "epicgameslauncher", "discord", "slack", "spotify", "skype",
     "zoom", "adobe", "acrobat", "creativecloud", "ccxprocess", "nvidia",
@@ -172,7 +173,9 @@ ROW_SOURCES = {
     "chocolatey": {"Chocolatey"},
     "scoop": {"Scoop"},
     "pip": {"Python (pip)"},
-    "startup": {"HKLM Run", "HKLM RunOnce", "HKCU Run", "HKCU RunOnce", "Startup Folder"},
+    "startup": {
+        "HKLM Run", "HKLM RunOnce", "HKLM32 Run", "HKLM32 RunOnce", "HKCU Run", "HKCU RunOnce", "Startup Folder",
+    },
     "portable": {"Portable"},
     "drivers": {"Driver"},
     "features": {"Windows Feature"},

@@ -141,13 +141,13 @@ class ServiceTests(unittest.TestCase):
                     self.assertEqual((diff["added"], diff["version_changed"]), ([], []))
 
     def test_the_service_name_has_a_column_and_is_redacted(self):
-        app = Application(name="Sync", app_type="Service", service_name="Sync_rich", startup_impact="Low")
+        app = Application(name="Sync", app_type="Service", service_name="Sync_rich", bloatware="OEM Bloatware")
         with tempfile.TemporaryDirectory() as tmp, mock.patch.dict("os.environ", {"USERNAME": "rich"}):
             path = Path(tmp) / "apps.csv"
             write_csv_export([app], str(path))
             with path.open(encoding="utf-8-sig", newline="") as f:
                 row = next(csv.DictReader(f))
-            self.assertEqual((row["Service Name"], row["Winget ID"], row["Startup Impact"]), ("Sync_rich", "", "Low"))
+            self.assertEqual((row["Service Name"], row["Winget ID"], row["Bloatware"]), ("Sync_rich", "", "OEM Bloatware"))
 
             write_json_export([app], str(path), redacted=True)
             saved = json.loads(path.read_text(encoding="utf-8"))["applications"][0]

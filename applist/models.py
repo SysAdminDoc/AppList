@@ -196,7 +196,8 @@ class Application:
     consistency_status: str = ""
     measured_size: str = ""
     bloatware: str = ""
-    startup_impact: str = ""  # "High"/"Low" for Startup items (folded in from SoftwareScannerGUI)
+    state: str = ""  # "Enabled" or "Disabled" for a startup item, as switched in Task Manager or Settings
+    startup_hint: str = ""  # "Often heavy" for a startup item whose name is on AppList's list, not a measurement
 
     def __post_init__(self):
         self.identity_key = build_application_identity(
@@ -259,5 +260,6 @@ class Application:
             self.signature_kind,
             self.entry_path,
             self.last_used_source,
-            self.startup_impact,
+            self.state,
+            self.startup_hint,
         ]

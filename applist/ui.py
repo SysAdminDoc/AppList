@@ -257,6 +257,16 @@ def gap_note(scan: Optional[ScanResult], export_format: str) -> str:
 # MAIN APPLICATION WINDOW
 # ══════════════════════════════════════════════════════════════════════════════
 
+# The table's columns in order, which is also the order of _row_values.
+TABLE_COLUMNS = (
+    "name", "publisher", "version", "install_date", "last_used_date",
+    "type", "source", "state", "upgrade_available", "pin_status", "winget_id",
+    "sha256_hash", "virustotal", "consistency", "size", "architecture",
+    "install_location", "registry_key", "measured_size", "bloatware",
+    "startup_impact",
+)
+
+
 class AppListWindow(ctk.CTk):
     """Main application window."""
 
@@ -303,15 +313,9 @@ class AppListWindow(ctk.CTk):
         self._filter_debounce_id = None
         self._baseline_path = os.path.join(os.environ.get("APPDATA", ""), "AppList", "baseline.json")
         self._layout_path = os.path.join(os.environ.get("APPDATA", ""), "AppList", "layout.json")
-        self._all_columns = (
-            "name", "publisher", "version", "install_date", "last_used_date",
-            "type", "source", "upgrade_available", "pin_status", "winget_id",
-            "sha256_hash", "virustotal", "consistency", "size", "architecture",
-            "install_location", "registry_key", "measured_size", "bloatware",
-            "startup_impact",
-        )
+        self._all_columns = TABLE_COLUMNS
         self._default_visible = {
-            "name", "publisher", "version", "install_date", "type", "source",
+            "name", "publisher", "version", "install_date", "type", "source", "state",
             "upgrade_available", "winget_id", "size",
         }
         self._visible_columns = self._load_column_layout()
@@ -780,15 +784,6 @@ class AppListWindow(ctk.CTk):
         )
         content_frame.pack(fill="both", expand=True, padx=30, pady=(0, 14))
 
-        # Treeview columns
-        columns = (
-            "name", "publisher", "version", "install_date", "last_used_date",
-            "type", "source", "upgrade_available", "pin_status", "winget_id",
-            "sha256_hash", "virustotal", "consistency", "size", "architecture",
-            "install_location", "registry_key", "measured_size", "bloatware",
-            "startup_impact",
-        )
-
         # Says which scan the rows come from when that isn't obvious
         self.scan_notice = ctk.CTkFrame(
             content_frame, fg_color=COLORS["bg_primary"], corner_radius=6,
@@ -822,7 +817,7 @@ class AppListWindow(ctk.CTk):
         )
 
         self.tree = ttk.Treeview(
-            tree_frame, columns=columns, show="tree headings",
+            tree_frame, columns=self._all_columns, show="tree headings",
             style="Premium.Treeview",
             yscrollcommand=y_scroll.set, xscrollcommand=x_scroll.set,
         )
@@ -839,6 +834,7 @@ class AppListWindow(ctk.CTk):
             "last_used_date": ("Last Used", 215),
             "type": ("Type", 132),
             "source": ("Source", 132),
+            "state": ("State", 90),
             "upgrade_available": ("Upgrade", 175),
             "pin_status": ("Pin", 120),
             "winget_id": ("Winget ID", 200),
@@ -851,7 +847,7 @@ class AppListWindow(ctk.CTk):
             "registry_key": ("Registry Key", 320),
             "measured_size": ("Measured Size", 110),
             "bloatware": ("Bloatware", 140),
-            "startup_impact": ("Startup Impact", 120),
+            "startup_impact": ("Startup Hint", 120),  # saved column layouts know it by this older key
         }
 
         for col, (heading, width) in column_config.items():
@@ -1304,13 +1300,13 @@ class AppListWindow(ctk.CTk):
         values = (
             app.name, app.publisher, app.version, app.install_date,
             app.last_used,
-            app.app_type, app.source, status, app.pin_status,
+            app.app_type, app.source, app.state, status, app.pin_status,
             f"{app.winget_id} (name match)" if app.winget_match else app.winget_id,
             app.sha256_hash, "Report" if app.virustotal_url else "",
             app.consistency_status,
             app.estimated_size, app.architecture,
             app.location, app.uninstall_registry_key,
-            app.measured_size, app.bloatware, app.startup_impact,
+            app.measured_size, app.bloatware, app.startup_hint,
         )
         return values, row_tags
 
@@ -1385,7 +1381,7 @@ class AppListWindow(ctk.CTk):
                     f"{app.uninstall_registry_key} {app.source} {app.app_type} {app.winget_id} {app.service_name} "
                     f"{app.package_family} {app.signature_kind} {app.entry_path} "
                     f"{app.last_used} {app.executable_path} {app.sha256_hash} {app.virustotal_url} "
-                    f"{app.consistency_status}"
+                    f"{app.consistency_status} {app.state} {app.startup_hint}"
                 ).lower()
                 if search_text not in searchable:
                     continue
@@ -1458,12 +1454,12 @@ class AppListWindow(ctk.CTk):
             "install_date": "install_date", "last_used_date": "last_used_date",
             "install_location": "location",
             "registry_key": "uninstall_registry_key", "type": "app_type",
-            "source": "source", "size": "estimated_size", "architecture": "architecture",
+            "source": "source", "state": "state", "size": "estimated_size", "architecture": "architecture",
             "winget_id": "winget_id", "upgrade_available": "upgrade_available",
             "pin_status": "pin_status", "sha256_hash": "sha256_hash",
             "virustotal": "virustotal_url", "consistency": "consistency_status",
             "measured_size": "measured_size", "bloatware": "bloatware",
-            "startup_impact": "startup_impact",
+            "startup_impact": "startup_hint",
         }
         attr = attr_map.get(self.sort_column, "name")
         self.filtered_apps.sort(key=lambda x: str(getattr(x, attr, "")).lower(), reverse=self.sort_reverse)
@@ -2114,12 +2110,12 @@ class AppListWindow(ctk.CTk):
         heading_names = {
             "name": "Application", "publisher": "Publisher", "version": "Version",
             "install_date": "Installed", "last_used_date": "Last Used", "type": "Type",
-            "source": "Source", "upgrade_available": "Upgrade", "pin_status": "Pin",
+            "source": "Source", "state": "State", "upgrade_available": "Upgrade", "pin_status": "Pin",
             "winget_id": "Winget ID", "sha256_hash": "SHA-256", "virustotal": "VirusTotal",
             "consistency": "Consistency", "size": "Size", "architecture": "Arch",
             "install_location": "Location", "registry_key": "Registry Key",
             "measured_size": "Measured Size", "bloatware": "Bloatware",
-            "startup_impact": "Startup Impact",
+            "startup_impact": "Startup Hint",
         }
 
         check_vars = {}

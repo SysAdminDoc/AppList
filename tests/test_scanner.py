@@ -1414,17 +1414,17 @@ class ScannerTests(unittest.TestCase):
             apps = scanner.scan_provisioned_packages()
         self.assertEqual(apps, [])
 
-    def test_startup_impact_rating(self):
+    def test_startup_hint_comes_from_the_name(self):
         scanner = ApplicationScanner()
         scanner.applications = [
             Application(name="OneDrive", app_type="Startup"),
             Application(name="MyLittleNote", app_type="Startup"),
             Application(name="Some Desktop App", app_type="Desktop"),
         ]
-        scanner._apply_startup_impact()
-        self.assertEqual(scanner.applications[0].startup_impact, "High")
-        self.assertEqual(scanner.applications[1].startup_impact, "Low")
-        self.assertEqual(scanner.applications[2].startup_impact, "")
+        scanner._apply_startup_hint()
+        self.assertEqual(scanner.applications[0].startup_hint, "Often heavy")
+        self.assertEqual(scanner.applications[1].startup_hint, "")
+        self.assertEqual(scanner.applications[2].startup_hint, "")
 
     def test_directory_size_measurement_counts_small_tree(self):
         with tempfile.TemporaryDirectory() as tmp:

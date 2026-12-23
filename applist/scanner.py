@@ -15,7 +15,7 @@ from collections import Counter
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from time import monotonic
-from typing import Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from . import winget
 from .fileinfo import known_folder, read_version_info
@@ -45,7 +45,7 @@ from .constants import (
     SERVICE_START_MODES,
     TASK_STATES,
     SERVICES_PATH,
-    STARTUP_HIGH_IMPACT,
+    OFTEN_HEAVY_AT_STARTUP,
 )
 
 try:
@@ -563,46 +563,47 @@ class ApplicationScanner:
         """Scan auto-start entries from registry Run keys and Startup folders."""
         apps: List[Application] = []
 
+        machine, user = winreg.HKEY_LOCAL_MACHINE, winreg.HKEY_CURRENT_USER
+        windows = r"SOFTWARE\Microsoft\Windows\CurrentVersion"
+        windows32 = r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion"
+        # Windows keeps no on/off switch for what runs only once.
         run_keys = [
-            (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Run", "HKLM Run"),
-            (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows\CurrentVersion\RunOnce", "HKLM RunOnce"),
-            (winreg.HKEY_CURRENT_USER, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Run", "HKCU Run"),
-            (winreg.HKEY_CURRENT_USER, r"SOFTWARE\Microsoft\Windows\CurrentVersion\RunOnce", "HKCU RunOnce"),
+            (machine, rf"{windows}\Run", "HKLM Run", "Run"),
+            (machine, rf"{windows}\RunOnce", "HKLM RunOnce", ""),
+            (machine, rf"{windows32}\Run", "HKLM32 Run", "Run32"),
+            (machine, rf"{windows32}\RunOnce", "HKLM32 RunOnce", ""),
+            (user, rf"{windows}\Run", "HKCU Run", "Run"),
+            (user, rf"{windows}\RunOnce", "HKCU RunOnce", ""),
         ]
 
-        for hive, path, source_label in run_keys:
-            try:
-                with winreg.OpenKey(hive, path, 0, winreg.KEY_READ) as key:
-                    i = 0
-                    while True:
-                        try:
-                            name, value, _ = winreg.EnumValue(key, i)
-                            i += 1
-                            name = name or "(Default)"
-                            apps.append(Application(
-                                name=name,
-                                entry_path=self._registry_key_name(hive, path, name),
-                                uninstall_command=str(value),
-                                source=source_label,
-                                app_type="Startup",
-                            ))
-                        except OSError:
-                            break
-            except OSError:
-                pass
+        for hive, path, source_label, switches in run_keys:
+            values = self._registry_values(hive, path)
+            states = self._startup_states(hive, switches, values)
+            for name, value in values.items():
+                apps.append(Application(
+                    name=name or "(Default)",
+                    entry_path=self._registry_key_name(hive, path, name or "(Default)"),
+                    uninstall_command=str(value),
+                    source=source_label,
+                    app_type="Startup",
+                    state=states[name],
+                ))
 
         startup_folders = []
         appdata = os.environ.get("APPDATA", "")
         if appdata:
-            startup_folders.append(os.path.join(appdata, r"Microsoft\Windows\Start Menu\Programs\Startup"))
+            startup_folders.append((user, os.path.join(appdata, r"Microsoft\Windows\Start Menu\Programs\Startup")))
         allusers = os.environ.get("PROGRAMDATA", "")
         if allusers:
-            startup_folders.append(os.path.join(allusers, r"Microsoft\Windows\Start Menu\Programs\Startup"))
+            startup_folders.append(
+                (machine, os.path.join(allusers, r"Microsoft\Windows\Start Menu\Programs\Startup"))
+            )
 
-        for folder in startup_folders:
+        for hive, folder in startup_folders:
             if not os.path.isdir(folder):
                 continue
-            for filename in os.listdir(folder):
+            states = self._startup_states(hive, "StartupFolder", os.listdir(folder))
+            for filename, state in states.items():
                 if filename.lower().endswith((".lnk", ".bat", ".cmd", ".exe")):
                     apps.append(Application(
                         name=os.path.splitext(filename)[0],
@@ -610,9 +611,37 @@ class ApplicationScanner:
                         executable_path=os.path.join(folder, filename),
                         source="Startup Folder",
                         app_type="Startup",
+                        state=state,
                     ))
 
         return apps
+
+    def _registry_values(self, hive, path: str) -> Dict[str, object]:
+        """Return a key's values by name, or {} with a warning when the key is there but can't be read."""
+        try:
+            with winreg.OpenKey(hive, path, 0, winreg.KEY_READ | winreg.KEY_WOW64_64KEY) as key:
+                return dict(winreg.EnumValue(key, i)[:2] for i in range(winreg.QueryInfoKey(key)[1]))
+        except FileNotFoundError:
+            pass
+        except OSError as e:
+            self._log_warning(f"Couldn't read the registry key {path}: {e}")
+        return {}
+
+    def _startup_states(self, hive, switches: str, names: Iterable[str]) -> Dict[str, str]:
+        """Say for each startup entry whether Windows starts it.
+
+        Task Manager and Settings switch an entry off by making the first byte
+        of its value under StartupApproved odd (3 or 7). An entry nobody has
+        switched yet may have no value there, and it starts.
+        """
+        values = self._registry_values(
+            hive, rf"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\{switches}"
+        ) if switches else {}
+        off = {
+            name.casefold() for name, value in values.items()
+            if isinstance(value, bytes) and value and value[0] % 2
+        }
+        return {name: "Disabled" if name.casefold() in off else "Enabled" for name in names}
 
     def scan_portable_apps(self) -> List[Application]:
         """Scan common portable-app directories for programs that belong to nothing installed."""
@@ -908,13 +937,13 @@ class ApplicationScanner:
             self._log_warning(f"Provisioned package scan failed: {e}")
         return apps
 
-    def _apply_startup_impact(self):
-        """Rate Startup items High/Low impact (folded in from SoftwareScannerGUI)."""
+    def _apply_startup_hint(self):
+        """Mark startup items named like a program that often slows down signing in."""
         for app in self.applications:
             if app.app_type != "Startup":
                 continue
             haystack = self._normalize_name(f"{app.name}{app.uninstall_command}{app.executable_path}")
-            app.startup_impact = "High" if any(h in haystack for h in STARTUP_HIGH_IMPACT) else "Low"
+            app.startup_hint = "Often heavy" if any(h in haystack for h in OFTEN_HEAVY_AT_STARTUP) else ""
 
     def _apply_pinned_locations(self):
         """Detect Start Menu and Taskbar pinned items and annotate matching apps."""
@@ -2405,7 +2434,7 @@ class ApplicationScanner:
         self._apply_package_manager_consistency()
         self._apply_bloatware_flags()
         self._apply_pinned_locations()
-        self._apply_startup_impact()
+        self._apply_startup_hint()
 
         # Sort by name
         self.applications.sort(key=lambda x: x.name.lower())

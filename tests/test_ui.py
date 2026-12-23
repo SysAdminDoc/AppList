@@ -638,7 +638,7 @@ class FilterTests(unittest.TestCase):
         ("Scoop", "Scoop", "Scoop", ("Scoop",)),
         ("Python (pip)", "Python Package", "Python (pip)", ("Python (pip)",)),
         ("Startup", "Startup", "Startup Items",
-         ("HKLM Run", "HKLM RunOnce", "HKCU Run", "HKCU RunOnce", "Startup Folder")),
+         ("HKLM Run", "HKLM RunOnce", "HKLM32 Run", "HKLM32 RunOnce", "HKCU Run", "HKCU RunOnce", "Startup Folder")),
         ("Portable", "Portable", "Portable Apps", ("Portable",)),
         ("Driver", "Driver", "Drivers", ("Driver",)),
         ("Windows Feature", "Windows Feature", "Windows Features", ("Windows Feature",)),

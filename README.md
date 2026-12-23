@@ -29,7 +29,7 @@ A Windows application inventory tool for scanning, cataloging, comparing, and ex
 - Diagnostics for every source, with how long it took, how many rows it found and why anything is missing
 - Centralized command execution with cancellation, timeouts, encoding fallbacks, bounded stderr, and accurate scan-stage progress
 - Package-manager consistency audit for Chocolatey/Scoop rows without local app evidence
-- Startup-item scanner for registry Run keys and Startup folders, with High/Low impact rating
+- Startup items from the 64-bit, 32-bit and per-user Run keys and both Startup folders, showing which ones are switched off. The Startup Hint column marks names that often slow down signing in (it goes by the name and doesn't measure anything)
 - Windows services with their start mode and whether they're running (and a safe disable command per service)
 - Scheduled-task inventory (non-Microsoft, non-disabled tasks)
 - AppX provisioned-package scan — the system-wide debloat surface that reinstalls for new users (needs admin)
@@ -52,7 +52,7 @@ A Windows application inventory tool for scanning, cataloging, comparing, and ex
 - Catppuccin Mocha dark theme
 - DPI-aware Windows title bar integration
 - Threaded scans with live progress and cancellation
-- Sortable table with Application, Publisher, Version, Installed, Last Used, Type, Source, Upgrade, Pin, Winget ID, SHA-256, VirusTotal, Consistency, Size, Arch, Location, and Registry Key columns
+- Sortable table with Application, Publisher, Version, Installed, Last Used, Type, Source, State, Upgrade, Pin, Winget ID, SHA-256, VirusTotal, Consistency, Size, Arch, Location, and Registry Key columns
 - 500-row table pagination for large inventories while exports still include the full filtered result set
 - Optional source-grouped view with expandable/collapsible source sections
 - Live search across names, publishers, versions, paths, sources, types, and Winget IDs
