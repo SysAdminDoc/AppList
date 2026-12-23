@@ -282,6 +282,29 @@ class ScannerTests(unittest.TestCase):
         with mock.patch.object(scanner, "_run_command", side_effect=[json_failure, text_result]):
             self.assertEqual(scanner._build_winget_map(), {})
 
+    def test_powershell_output_keeps_every_letter(self):
+        # Built from numbers so the script itself stays plain ASCII.
+        result = ApplicationScanner()._run_powershell(
+            "[string][char]0xE9 + [char]0x434 + [char]0x65E5", timeout=60, label="letters"
+        )
+
+        self.assertEqual(result.stdout.strip(), "".join(map(chr, (0xE9, 0x434, 0x65E5))))
+
+    def test_powershell_collectors_read_utf8(self):
+        scanner = ApplicationScanner()
+        empty = mock.Mock(returncode=0, stdout="", stderr="")
+        with mock.patch.object(scanner, "_run_command", return_value=empty) as run_mock:
+            for collect in (
+                scanner.scan_store_apps, scanner.scan_services, scanner.scan_scheduled_tasks,
+                scanner.scan_windows_features, scanner.scan_provisioned_packages,
+            ):
+                collect()
+
+        scripts = [call.args[0][-1] for call in run_mock.call_args_list if call.args[0][0] == "powershell"]
+        self.assertEqual(len(scripts), 5)
+        for script in scripts:
+            self.assertTrue(script.startswith("[Console]::OutputEncoding"), script)
+
     def test_scan_all_records_source_diagnostics(self):
         scanner = ApplicationScanner()
 

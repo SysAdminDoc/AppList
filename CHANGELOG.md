@@ -19,6 +19,7 @@ All notable changes to AppList will be documented in this file.
 - The PowerShell install script gets the newest version of each winget package. Add `--exact-versions` for the versions you had.
 
 ### Fixed
+- Store apps, services, scheduled tasks and Windows features keep names that aren't plain English. Letters such as é came out as a stray comma, and Japanese or Cyrillic names turned into question marks.
 - A program with the same name as a Windows tool, sitting in the folder you start AppList from, no longer runs during a scan. That covers PowerShell, winget, pip and the rest. Downloads folders are where this could have hurt.
 - Opening an install location never starts a program. Some apps record their .exe there instead of their folder.
 - "Open Registry Key in Regedit" works without running AppList as administrator. Windows asks for permission the usual way.

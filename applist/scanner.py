@@ -291,6 +291,15 @@ class ApplicationScanner:
                 )
         return result
 
+    def _run_powershell(self, script: str, *, timeout: float, label: str) -> subprocess.CompletedProcess:
+        """Run a PowerShell script and read its output as UTF-8."""
+        # Windows PowerShell otherwise writes in the console's old code page,
+        # which turns every letter that page doesn't have into a question mark.
+        utf8 = "[Console]::OutputEncoding = New-Object Text.UTF8Encoding $false; "
+        return self._run_command(
+            ["powershell", "-NoProfile", "-Command", utf8 + script], timeout=timeout, label=label
+        )
+
     def _next_stage(self, label: str) -> str:
         self._scan_stage_index += 1
         return f"Phase {self._scan_stage_index}/{self._scan_stage_total}: {label}"
@@ -505,10 +514,9 @@ class ApplicationScanner:
         """Scan enabled Windows optional features."""
         apps: List[Application] = []
         try:
-            result = self._run_command(
-                ["powershell", "-NoProfile", "-Command",
-                 "Get-WindowsOptionalFeature -Online | Where-Object {$_.State -eq 'Enabled'} | "
-                 "Select-Object FeatureName | ConvertTo-Json"],
+            result = self._run_powershell(
+                "Get-WindowsOptionalFeature -Online | Where-Object {$_.State -eq 'Enabled'} | "
+                "Select-Object FeatureName | ConvertTo-Json",
                 timeout=30,
                 label="Windows optional features",
             )
@@ -645,10 +653,9 @@ class ApplicationScanner:
         """Scan Windows services (folded in from SoftwareScannerGUI)."""
         apps: List[Application] = []
         try:
-            result = self._run_command(
-                ["powershell", "-NoProfile", "-Command",
-                 "Get-CimInstance Win32_Service | Select-Object Name, DisplayName, "
-                 "StartMode, State, PathName | ConvertTo-Json -Depth 2"],
+            result = self._run_powershell(
+                "Get-CimInstance Win32_Service | Select-Object Name, DisplayName, "
+                "StartMode, State, PathName | ConvertTo-Json -Depth 2",
                 timeout=45,
                 label="Windows services",
             )
@@ -689,11 +696,10 @@ class ApplicationScanner:
         """Scan enabled scheduled tasks (folded in from SoftwareScannerGUI)."""
         apps: List[Application] = []
         try:
-            result = self._run_command(
-                ["powershell", "-NoProfile", "-Command",
-                 "Get-ScheduledTask | Where-Object {$_.State -ne 'Disabled'} | "
-                 "Select-Object TaskName, TaskPath, State, "
-                 "@{Name='Author';Expression={$_.Author}} | ConvertTo-Json -Depth 2"],
+            result = self._run_powershell(
+                "Get-ScheduledTask | Where-Object {$_.State -ne 'Disabled'} | "
+                "Select-Object TaskName, TaskPath, State, "
+                "@{Name='Author';Expression={$_.Author}} | ConvertTo-Json -Depth 2",
                 timeout=45,
                 label="Scheduled tasks",
             )
@@ -742,10 +748,9 @@ class ApplicationScanner:
         """
         apps: List[Application] = []
         try:
-            result = self._run_command(
-                ["powershell", "-NoProfile", "-Command",
-                 "Get-AppxProvisionedPackage -Online | Select-Object DisplayName, "
-                 "PublisherId, Version, PackageName | ConvertTo-Json -Depth 2"],
+            result = self._run_powershell(
+                "Get-AppxProvisionedPackage -Online | Select-Object DisplayName, "
+                "PublisherId, Version, PackageName | ConvertTo-Json -Depth 2",
                 timeout=60,
                 label="Provisioned packages",
             )
@@ -1396,14 +1401,8 @@ class ApplicationScanner:
         apps = []
 
         try:
-            # Use PowerShell to get AppX packages
-            cmd = [
-                "powershell", "-NoProfile", "-Command",
-                "Get-AppxPackage | Select-Object Name, Publisher, Version, InstallLocation, PackageFullName | ConvertTo-Json"
-            ]
-
-            result = self._run_command(
-                cmd,
+            result = self._run_powershell(
+                "Get-AppxPackage | Select-Object Name, Publisher, Version, InstallLocation, PackageFullName | ConvertTo-Json",
                 timeout=60,
                 label="Microsoft Store",
             )
