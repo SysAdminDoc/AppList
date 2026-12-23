@@ -4,11 +4,13 @@ winget has no JSON output, so its text is all there is. Column titles follow
 the display language, which is why columns are found by position, not by name.
 """
 
+import ctypes
 import re
 import unicodedata
+from functools import lru_cache
 from typing import Dict, List, NamedTuple, Tuple
 
-from .commands import appx_family_name, appx_package_full_name, winget_id_source
+from .commands import appx_family_name, appx_package_full_name, system_path, winget_id_source
 from .models import Application
 
 NOTHING_FOUND = 0x8A150014  # winget's exit code when no package matched
@@ -35,23 +37,59 @@ class WingetList(NamedTuple):
 # "(3/287) Name [Id]". The ID can be a registry key name with its own brackets.
 _DETAILS_NUMBER = re.compile(r"\(\d+/\d+\) ")
 _DETAILS_TITLE = re.compile(r"(?:\(\d+/\d+\) )?(.*?) \[((?:ARP|MSIX)\\.+|[^\[\]\s]+)\]")
-_LOCAL_ID = re.compile(r"(?:ARP\\(?:Machine|User)\\[A-Za-z0-9]+|MSIX)\\.+")
+# A label comes first, with no colon in Korean.
+_LOCAL_ID = re.compile(r"(?:.*?[:\s])?((?:ARP\\(?:Machine|User)\\[A-Za-z0-9]+|MSIX)\\.+)")
+
+
+@lru_cache(maxsize=None)
+def _text_library():
+    """Return the ICU library winget measures text with. Windows 10 before 1903 has none."""
+    try:
+        icu = ctypes.CDLL(system_path("icu.dll"))
+        icu.ubrk_open.restype = ctypes.c_void_p
+        icu.ubrk_open.argtypes = [
+            ctypes.c_int, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_int32, ctypes.POINTER(ctypes.c_int),
+        ]
+        icu.ubrk_next.argtypes = icu.ubrk_close.argtypes = [ctypes.c_void_p]
+    except (AttributeError, OSError):
+        return None
+    return icu
+
+
+def _letters(line: str) -> List[str]:
+    """Split a line into what a reader sees as single letters, accents and joined emoji included."""
+    icu = None if line.isascii() else _text_library()
+    if icu:
+        data = line.encode("utf-16-le", "surrogatepass")
+        error = ctypes.c_int()
+        breaks = icu.ubrk_open(0, None, data, len(data) // 2, ctypes.byref(error))
+        if breaks and error.value <= 0:
+            letters, start = [], 0
+            while (end := icu.ubrk_next(breaks)) != -1:
+                letters.append(data[start * 2:end * 2].decode("utf-16-le", "surrogatepass"))
+                start = end
+            icu.ubrk_close(breaks)
+            return letters
+
+    letters = []
+    for char in line:
+        joins = unicodedata.category(char).startswith("M") or char == _ZERO_WIDTH_JOINER
+        if letters and (joins or letters[-1].endswith(_ZERO_WIDTH_JOINER)):
+            letters[-1] += char
+        else:
+            letters.append(char)
+    return letters
 
 
 def _screen_columns(line: str) -> List[str]:
     """Spread a line over screen columns, as winget does when it lines them up.
 
-    A double-width letter fills two columns, the second one empty. An accent
-    or joined emoji shares its column with the letter before it.
+    A double-width letter fills two columns, the second one empty.
     """
     columns: List[str] = []
-    for char in line:
-        joins = unicodedata.category(char).startswith("M") or char == _ZERO_WIDTH_JOINER
-        if columns and (joins or columns[-1].endswith(_ZERO_WIDTH_JOINER)):
-            columns[-1] += char
-            continue
-        columns.append(char)
-        if unicodedata.east_asian_width(char) in {"W", "F"}:
+    for letter in _letters(line):
+        columns.append(letter)
+        if unicodedata.east_asian_width(letter[0]) in {"W", "F"}:
             columns.append("")
     return columns
 
@@ -133,7 +171,9 @@ def read_details(output: str) -> List[Dict[str, str]]:
     # A single package has no number in front.
     numbered = any(_DETAILS_NUMBER.match(line) for line in lines)
     package: Dict[str, str] = {}
+    after_local_id = False
     for line in lines:
+        local_id = _LOCAL_ID.fullmatch(line)
         if _DETAILS_NUMBER.match(line) if numbered else not packages:
             # A title that can't be read still ends the package before it.
             package = {}
@@ -141,12 +181,14 @@ def read_details(output: str) -> List[Dict[str, str]]:
             if title:
                 package = {"Name": title[1].strip(), "Id": title[2]}
                 packages.append(package)
-        elif package:
-            value = line.partition(":")[2].strip()
-            if "Version" not in package:
-                package["Version"] = value
-            elif _LOCAL_ID.fullmatch(value):
-                package.setdefault("LocalId", value)
+        elif package and "Version" not in package:
+            package["Version"] = line.partition(":")[2].strip()
+        elif package and local_id and not package["Id"].startswith(LOCAL_ID_PREFIXES):
+            # A publisher can call itself anything, even another program's local
+            # ID, but the real one is on the very next line.
+            if after_local_id or "LocalId" not in package:
+                package["LocalId"] = local_id[1]
+        after_local_id = bool(local_id)
     return packages
 
 

@@ -37,7 +37,7 @@ All notable changes to AppList will be documented in this file.
 - Microsoft Store apps get their winget IDs, so winget exports and restore bundles include them.
 - With two versions of a program installed, only the older one shows an update.
 - Updates show up again. AppList asked winget for a kind of output it doesn't have, so the Upgrade column stayed empty on every PC without the optional `Microsoft.WinGet.Client` module.
-- winget's lists read correctly in any Windows language, including names in Japanese or Chinese. A package ID that an older winget cut short is reported instead of used.
+- winget's lists read correctly in any Windows language, including names in Japanese, Chinese, Thai or Persian and names with emoji. A package ID that an older winget cut short is reported instead of used.
 - When winget fails, Diagnostics gives its own explanation and what to try next. It used to show a bare number such as 2316632066.
 - A blocking or gating winget pin says so. Every pin read "Pinned" before.
 - Store apps, services, scheduled tasks and Windows features keep names that aren't plain English. Letters such as é came out as a stray comma, and Japanese or Cyrillic names turned into question marks.
@@ -50,9 +50,9 @@ All notable changes to AppList will be documented in this file.
 - Hidden columns take up no space.
 - App names can't run as code in the scripts AppList writes. A line break, a quote or a name like `--%` was enough before.
 - "Uninstall" on a startup item no longer starts the program. The menu now offers to copy its startup command instead.
-- The removal script leaves out programs that Windows itself won't uninstall, such as Microsoft Edge on some PCs. It also stopped guessing at Store apps by part of their name, which could have removed the wrong ones.
+- The removal script leaves out programs that Windows itself won't uninstall, such as Microsoft Edge on some PCs. That holds with older versions of winget too. It also stopped guessing at Store apps by part of their name, which could have removed the wrong ones.
 - Cancel waits for the running step to stop, so two scans can't run at once. Closing the window during a scan stops it too.
-- When winget lists nothing at all, as it does in an outage, the window keeps the package IDs from the scan before.
+- When winget lists nothing at all, as it does in an outage, the window keeps the package IDs from the scan before, along with the programs that only winget knows about.
 - Diagnostics list every source after a cancelled scan, including the ones it never reached.
 - AppList.exe opens its window again. The v1.8.0 download stopped at an error that ended in `KeyError: 'bg_input'`.
 - AppList.exe is built with PyInstaller 6.22.3. If you run the v1.8.0 exe as administrator, please update, because the PyInstaller it was built with had a flaw that could let another program on the PC run its own code with those rights ([GHSA-9fxf-4qw3-ghmr](https://github.com/pyinstaller/pyinstaller/security/advisories/GHSA-9fxf-4qw3-ghmr)).

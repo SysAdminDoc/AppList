@@ -9,6 +9,7 @@ from applist.commands import install_action, removal_action
 from applist.exports import write_powershell_export, write_restore_bundle_export
 from applist.models import Application, ScanDiagnostic, ScanResult
 from applist.scanner import ApplicationScanner, keep_known_winget_ids
+from tests.test_scanner import FakeWinreg
 
 SAMPLES = Path(__file__).parent / "fixtures" / "winget"
 
@@ -128,6 +129,51 @@ class WingetTextTests(unittest.TestCase):
         self.assertEqual(winget.read_version("v1.30.320\r\n"), (1, 30, 320))
         self.assertEqual(winget.read_version("v1.9.2411-preview"), (1, 9, 2411))
         self.assertEqual(winget.read_version(""), ())
+
+
+    def test_a_local_id_is_read_without_a_colon_and_never_from_the_publisher(self):
+        korean = "\ub85c\uceec \uc2dd\ubcc4\uc790"  # "Local Identifier", which has no colon in this language
+        real = "ARP\\Machine\\X64\\{11111111-2222-3333-4444-555555555555}"
+        other = "ARP\\Machine\\X64\\{99999999-2222-3333-4444-555555555555}"
+        packages = winget.read_details("\n".join((
+            "(1/4) Contoso Agent [Contoso.Agent]", "\ubc84\uc804: 1.0.0", f"{korean} {real}",
+            "(2/4) Contoso Copy [Contoso.Copy]", "Version: 1.0", f"Publisher: {other}", f"Local Identifier: {real}",
+            f"Product Code: {real[16:]}", f"Installed Location: {other}",
+            f"(3/4) Contoso Local [{real}]", "Version: 1.0", f"Publisher: {other}",
+            "(4/4) Contoso App [9NBLGGH00001]", "Version: 1.0",
+            f"{korean} MSIX\\Contoso.App_1.0_x64__abcdefghjkmnp",
+        )))
+
+        self.assertEqual([package["Version"] for package in packages], ["1.0.0", "1.0", "1.0", "1.0"])
+        self.assertEqual([package.get("LocalId") for package in packages], [
+            real, real, None, "MSIX\\Contoso.App_1.0_x64__abcdefghjkmnp",
+        ])
+
+    @unittest.skipUnless(winget._text_library(), "Windows 10 before 1903 has no icu.dll")
+    def test_columns_line_up_after_letters_that_join(self):
+        names = {  # name: how many columns it fills on screen
+            "\u0e17\u0e33 Go": 4,  # Thai, with a vowel that joins the letter before it
+            "\uff83\uff9e\uff70\uff80 Go": 6,  # half-width Japanese with a voicing mark
+            "\u0646\u0631\u0645\u200c\u0627\u0641\u0632\u0627\u0631": 8,  # Persian with a non-joiner
+            "\U0001f1fa\U0001f1f8 Go": 4,  # a flag made of two letters
+            "\U0001f44d\U0001f3fd Go": 5,  # an emoji with a skin tone
+            "\u65e5\u672c Go": 7,
+        }
+        for name, width in names.items():
+            with self.subTest(name=name):
+                rows = [("Name", 4, "Id", "Version"), (name, width, "Fabrikam.Go", "1.0.0")]
+                lines = [f"{text}{' ' * (10 - filled)}{key:<12}{version}" for text, filled, key, version in rows]
+                lines.insert(1, "-" * 30)
+
+                packages = winget.read_packages("\n".join(lines)).packages
+
+                self.assertEqual([(row["Name"], row["Id"]) for row in packages], [(name, "Fabrikam.Go")])
+
+    def test_columns_still_line_up_without_the_text_library(self):
+        with mock.patch.object(winget, "_text_library", return_value=None):
+            self.assertEqual(
+                len(winget._screen_columns("\u65e5e\u0301 \U0001f468\u200d\U0001f469")), 2 + 1 + 1 + 2
+            )
 
 
 class WingetScanTests(unittest.TestCase):
@@ -283,6 +329,72 @@ class WingetScanTests(unittest.TestCase):
         self.assertEqual(
             browser.identity_key,
             Application(name="Wingtip Browser", winget_id="Wingtip.Browser", source="winget", app_type="Winget").identity_key,
+        )
+
+    def test_a_program_windows_will_not_remove_is_known_by_name_with_an_older_winget(self):
+        def program(name, **values):
+            return {"DisplayName": name, "UninstallString": "setup.exe /u", **values}
+
+        fake_winreg = FakeWinreg({r"SOFTWARE\TestApps": {
+            "a": program("Contoso  ALPHA", NoRemove="1"), "b": program("Contoso Beta"),
+        }})
+        listing = "\n".join((
+            "Name          Id            Version Source",
+            "------------------------------------------",
+            "Contoso Alpha Contoso.Alpha 1.0.0   winget",
+            "Contoso Beta  Contoso.Beta  1.0.0   winget",
+        ))
+        with mock.patch.object(scanner_module, "winreg", fake_winreg), \
+                mock.patch.object(scanner_module, "REGISTRY_PATHS", [
+                    (fake_winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\TestApps", "HKLM64"),
+                ]):
+            self.scan({"list": listing}, version="v1.12.470", rows=[])
+
+        alpha, beta = self.scanner.applications
+        self.assertIn("no way to remove", removal_action(alpha).note)
+        self.assertIn("winget uninstall --id Contoso.Beta", removal_action(beta).script)
+
+    def test_two_packages_on_one_program_leave_one_row_to_check(self):
+        details = "\n".join((
+            "(1/4) Contoso Suite [Contoso.Suite]", "Version: 1.0", "Local Identifier: ARP\\Machine\\X64\\Suite",
+            "(2/4) Contoso Suite [Contoso.Suite.Preview]", "Version: 1.0",
+            "Local Identifier: ARP\\Machine\\X64\\Suite",
+            "(3/4) Contoso Lone [Contoso.Lone]", "Version: 1.0", "Local Identifier: ARP\\User\\X64\\Lone",
+            "(4/4) Contoso Lone [Contoso.Lone.Beta]", "Version: 1.0", "Local Identifier: ARP\\User\\X64\\Lone",
+        ))
+        row = self.installed("Contoso Suite", "HKLM64", "Suite")
+        row.version = "1.0"
+
+        self.scan({"--details": details}, rows=[row])
+
+        self.assertEqual([(app.winget_id, app.winget_match) for app in self.scanner.applications], [
+            ("Contoso.Lone", ""), ("Contoso.Suite", "name"),
+        ])
+
+    def test_an_outage_keeps_the_programs_only_winget_lists(self):
+        def program(name, **fields):
+            return Application(name=name, uninstall_registry_key=f"HKLM\\{name}", source="HKLM64", **fields)
+
+        def only_winget(name):
+            return Application(name=name, winget_id=f"Contoso.{name}", source="winget", app_type="Winget")
+
+        previous = ScanResult(
+            [
+                program("Alpha", winget_id="Contoso.Alpha"), only_winget("Hidden"), only_winget("Alpha"),
+                program("Uninstalled", winget_id="Contoso.Uninstalled"),
+            ],
+            [ScanDiagnostic("winget", "ok")],
+        )
+        outage = ScanResult([program("Alpha"), program("New")], [ScanDiagnostic("winget", "ok")])
+
+        self.assertEqual(keep_known_winget_ids(outage, previous), 2)
+
+        self.assertEqual([(app.name, app.winget_id) for app in outage.applications], [
+            ("Alpha", "Contoso.Alpha"), ("New", ""), ("Hidden", "Contoso.Hidden"),
+        ])
+        self.assertEqual(outage.diagnostics[0].status, "warning")
+        self.assertIn(
+            "1 winget IDs and 1 programs that only winget lists were kept", outage.diagnostics[0].warnings[0]
         )
 
     def test_name_matches_are_for_a_person_to_check(self):

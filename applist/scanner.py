@@ -108,9 +108,10 @@ def unpack_guid(packed: str) -> str:
 
 
 def keep_known_winget_ids(result: ScanResult, previous: Optional[ScanResult]) -> int:
-    """Reuse the last scan's winget IDs when winget comes back empty-handed.
+    """Reuse what the last scan had from winget when winget comes back empty-handed.
 
     A winget outage or one broken package can make it list nothing at all.
+    Returns how many IDs and rows were kept.
     """
     diagnostic = next((d for d in result.diagnostics if d.source == SCAN_SOURCES["winget"]), None)
     if previous is None or diagnostic is None or diagnostic.status in {"skipped", "cancelled"}:
@@ -128,12 +129,21 @@ def keep_known_winget_ids(result: ScanResult, previous: Optional[ScanResult]) ->
         if not app.winget_id and app.identity_key in known:
             app.winget_id, app.winget_match = known[app.identity_key]
             kept += 1
-    if kept:
+    # Programs that only winget lists have no row left to put an ID on.
+    listed = {app.winget_id.casefold() for app in result.applications if winget_source(app)}
+    rows = [
+        app for app in previous.applications
+        if app.app_type == "Winget" and app.winget_id.casefold() not in listed
+    ]
+    result.applications.extend(rows)
+    if kept or rows:
         diagnostic.status = "warning"
+        what = [f"{kept} winget IDs"] if kept else []
+        what += [f"{len(rows)} programs that only winget lists"] if rows else []
         diagnostic.warnings.append(
-            f"winget listed no packages, so {kept} winget IDs were kept from the scan before this one."
+            f"winget listed no packages, so {' and '.join(what)} were kept from the scan before this one."
         )
-    return kept
+    return kept + len(rows)
 
 
 class ApplicationScanner:
@@ -1928,13 +1938,15 @@ class ApplicationScanner:
         counts only when a single row and a single package have it, and the
         pair is marked "name", since two programs can share a name.
         """
-        def same_name(name: str) -> str:
-            return " ".join(name.split()).casefold()
-
+        same_name = self._same_name
         rows = [
             app for app in self.applications if app.source in ROW_SOURCES["registry"] | ROW_SOURCES["store"]
         ]
-        placed = {winget.local_key(package): package for package in packages}
+        placed: Dict[Tuple[str, str], Dict[str, str]] = {}
+        shared = set()
+        for package in packages:
+            if placed.setdefault(winget.local_key(package), package)["Id"] != package["Id"]:
+                shared.add(winget.local_key(package))
         named_rows: Dict[str, List[Application]] = {}
         named_ids: Dict[str, set] = {}
         for app in rows:
@@ -1957,6 +1969,8 @@ class ApplicationScanner:
                 # word, unless there's a version to back it up.
                 plain = app.app_type != "Store App" and not _GUID.search(key)
                 unsure = plain and (not app.version or package["Version"].casefold() in {"", "unknown"})
+                # Two packages can claim one program, and only one of them can be right.
+                unsure = unsure or (source, key) in shared
                 pairs.append((app, package, "name" if unsure else ""))
         for package in packages:
             name = same_name(package["Name"])
@@ -1967,6 +1981,19 @@ class ApplicationScanner:
                 settled_rows.add(id(candidates[0]))
                 pairs.append((candidates[0], package, "name"))
         return pairs
+
+    @staticmethod
+    def _same_name(name: str) -> str:
+        return " ".join(name.split()).casefold()
+
+    def _locked_programs(self) -> Dict[str, str]:
+        """Return the uninstall key of each program Windows won't remove, by name."""
+        return {
+            self._same_name(self._get_registry_value(subkey, "DisplayName")):
+                self._registry_key_name(hive, path, subkey_name)
+            for hive, path, _source, subkey_name, subkey in self._uninstall_entries()
+            if not self._uninstall_command(subkey)
+        }
 
     def _read_uninstall_entry(self, package: Dict[str, str]) -> Tuple[str, str]:
         """Return the uninstall key a package was installed under, and its command."""
@@ -2163,13 +2190,20 @@ class ApplicationScanner:
             # What no row stands for still gets one, so nothing winget can
             # bring back is missing from the inventory.
             listed = {package["Id"].casefold() for _, package, _ in pairs}
+            taken = {winget.local_key(package) for _, package, _ in pairs} - {("", "")}
+            # Only newer versions of winget say where a package is. With the rest,
+            # a program's name has to do as the sign that Windows won't remove it.
+            placed = all(winget.local_key(package)[1] for package in packages)
+            locked = {} if placed else self._locked_programs()
             for package in packages:
                 if not winget_id_source(package["Id"]) or package["Id"].casefold() in listed:
                     continue
                 source, key = winget.local_key(package)
-                if source == "Microsoft Store" and self._is_store_framework(key):
+                if (source, key) in taken or source == "Microsoft Store" and self._is_store_framework(key):
                     continue
                 listed.add(package["Id"].casefold())
+                if key:
+                    taken.add((source, key))
                 app = Application(
                     name=package["Name"],
                     version=package["Version"],
@@ -2179,6 +2213,8 @@ class ApplicationScanner:
                 )
                 # Set afterwards, so the row keeps the identity it had in older snapshots.
                 app.uninstall_registry_key, app.uninstall_command = self._read_uninstall_entry(package)
+                if not key:
+                    app.uninstall_registry_key = locked.get(self._same_name(package["Name"]), "")
                 fill(app, package)
                 self.applications.append(app)
 
