@@ -184,6 +184,16 @@ Files made by v1.9.1 and earlier are refused with "JSON file is not valid". Run 
 ### Restore Bundle
 ZIP or folder output containing AppList JSON, Winget import JSON, pip requirements, Chocolatey config, Markdown and HTML reports, `restore-commands.ps1`, `manifest.json`, and `unmatched-skipped.md`.
 
+Each app gets one way back, so a Chocolatey package that winget also knows isn't installed twice. AppList tells you how many apps the bundle can restore and which tools do it.
+
+Check a bundle before you use it on another PC:
+
+```powershell
+python AppList.py --validate-bundle restore-bundle.zip
+```
+
+This reads the bundle without extracting it. It reports files that were changed, added or lost since the export, file names that could land outside the folder, and restore files that don't match the inventory. The checksums in `manifest.json` catch damage and stray edits, but they aren't a signature: someone who changes a file on purpose can update the manifest too. Bundles from v1.9.1 and earlier still work, with a warning that they have no checksums.
+
 ### Install, Removal and Restore Scripts
 Every PowerShell script AppList writes is a dry run. It prints each step and changes nothing until you add `-Run`:
 

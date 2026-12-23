@@ -426,6 +426,12 @@ class ExportTests(unittest.TestCase):
                 {"PackageIdentifier": r"ARP\Machine\X64\Local", "PackageVersion": "4.0"},
             ]
             winget_path.write_text(json.dumps(data), encoding="utf-8")
+            manifest = json.loads((folder / "manifest.json").read_text(encoding="utf-8"))
+            manifest["schema"] = "AppListRestoreBundle/1.9.1"
+            manifest["files"] = {
+                key: entry["path"] for key, entry in manifest["files"].items() if key != "manifest"
+            }
+            (folder / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
             (folder / "restore-commands.ps1").write_text(
                 'winget import -i ".\\winget-packages.json" --accept-package-agreements\n', encoding="utf-8"
             )

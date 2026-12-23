@@ -6,6 +6,8 @@ All notable changes to AppList will be documented in this file.
 
 ### Added
 - `--exact-versions` makes Winget and restore bundle exports ask for the versions you had. Without it winget installs the newest ones, as before.
+- Restore bundles say how many apps they can bring back and with which tools, both when you export one and when you check it.
+- `--validate-bundle` finds files that were changed, added or lost since the bundle was made, and restore files that don't match the inventory. It also refuses zips with links, duplicates, oversized files or names that could land outside the folder. Older bundles still pass, with a warning that they carry no checksums.
 
 ### Changed
 - Install, removal and restore scripts all start as a dry run. Add `-Run` to make changes. The removal script also needs `-AllowPackageManagers` before it uses winget, Chocolatey, Scoop or pip.
@@ -21,6 +23,8 @@ All notable changes to AppList will be documented in this file.
 - `winget import` accepts the files AppList writes. Every earlier file was refused with "JSON file is not valid" because its date had no time zone. If you still have an old restore bundle, `--validate-bundle` says which line to change so you can use it.
 - Winget exports no longer include IDs that only exist on the old PC, or service names. One of those was enough to stop the whole import. Microsoft Store apps are now listed under the Store source.
 - `restore-commands.ps1` carries on when winget can't find a package.
+- A restore bundle doesn't install an app twice when both Chocolatey and winget know it.
+- Replacing a bundle folder keeps the old one until the new one is complete. A full disk could have cost you both.
 - The Winget export says how many rows it left out, in the window and on the command line.
 - `unmatched-skipped.md` lists every program you'll have to reinstall by hand. It used to skip one that shared its name with a program winget knew.
 - Running from source installs only the four packages AppList uses, on Python 3.11 or newer. The old list also brought in build tools, some of them with known security holes.

@@ -15,6 +15,7 @@ from typing import Optional, Dict, List, Any
 import customtkinter as ctk
 
 from . import APP_NAME, APP_VERSION, APP_SUBTITLE
+from .bundles import WINGET_IMPORT_OPTIONS, describe_coverage
 from .commands import launchable_uninstall
 from .constants import (
     COLORS,
@@ -29,7 +30,6 @@ from .exports import (
     write_csv_export,
     write_markdown_export,
     write_json_export,
-    WINGET_IMPORT_OPTIONS,
     count_without_winget_package,
     write_winget_export,
     write_html_export,
@@ -1622,6 +1622,7 @@ class AppListWindow(ctk.CTk):
             messagebox.showinfo(
                 "Export Complete",
                 f"Successfully exported restore bundle to:\n{filepath}\n\n"
+                f"{describe_coverage(manifest['coverage'])}\n\n"
                 "Read unmatched-skipped.md and restore-commands.ps1 before reinstalling. "
                 "The script is a dry run until you add -Run.",
             )

@@ -13,7 +13,21 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from . import APP_NAME, APP_VERSION, JSON_SCHEMA_VERSION
-from .commands import ScriptAction, build_script, install_action, removal_action, winget_source
+from .bundles import (
+    BUNDLE_SCHEMA,
+    WINGET_IMPORT_OPTIONS,
+    count_restore_methods,
+    validate_restore_bundle,  # noqa: F401 (callers import it from here)
+    write_manifest,
+)
+from .commands import (
+    ScriptAction,
+    build_script,
+    install_action,
+    removal_action,
+    restore_method,
+    winget_source,
+)
 from .models import Application, ScanDiagnostic, application_identity
 
 
@@ -352,12 +366,7 @@ _WINGET_SOURCE_DETAILS = {
         "Type": "Microsoft.Rest",
     },
 }
-# winget stops the whole import at the first package it can't find without this.
-WINGET_IMPORT_OPTIONS = "--ignore-unavailable --accept-package-agreements --accept-source-agreements"
 _WINGET_VERSION = re.compile(r"[A-Za-z0-9][A-Za-z0-9 .+_~()-]*")
-_WINGET_DATE = re.compile(
-    r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})", re.IGNORECASE
-)
 
 
 def count_without_winget_package(apps: List[Application]) -> int:
@@ -520,15 +529,8 @@ def _restore_script(files: Dict[str, str]) -> str:
     return build_script(header, [("", steps)])
 
 
-def _write_unmatched_report(apps: List[Application], filepath: str, files: Dict[str, str]):
-    unmatched = [
-        app for app in apps
-        if not (
-            ("winget" in files and winget_source(app))
-            or ("pip" in files and app.app_type == "Python Package")
-            or ("chocolatey" in files and app.app_type == "Chocolatey")
-        )
-    ]
+def _write_unmatched_report(apps: List[Application], filepath: str):
+    unmatched = [app for app in apps if not restore_method(app)]
 
     with open(filepath, "w", encoding="utf-8") as f:
         f.write("# Unmatched and Skipped Applications\n\n")
@@ -573,20 +575,37 @@ def write_restore_bundle_export(
             "Use a new path or enable overwrite to replace it."
         )
 
-    staging_dir = tempfile.TemporaryDirectory()
-    root = Path(staging_dir.name) / bundle_name
-    root.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory() as staging_dir:
+        root = Path(staging_dir) / bundle_name
+        root.mkdir(parents=True, exist_ok=True)
+        manifest = _write_bundle_files(root, apps, diagnostics, redacted, exact_versions)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if as_zip:
+            _replace_with_zip(root, target)
+        else:
+            _replace_with_folder(root, target)
+    return manifest
 
+
+def _write_bundle_files(
+    root: Path,
+    apps: List[Application],
+    diagnostics: Optional[List[ScanDiagnostic]],
+    redacted: bool,
+    exact_versions: bool,
+) -> Dict[str, Any]:
     files: Dict[str, str] = {}
     skipped: Dict[str, str] = {}
 
     def add_file(key: str, filename: str, writer):
-        path = root / filename
         try:
-            writer(str(path))
+            writer(str(root / filename))
             files[key] = filename
         except ValueError as e:
             skipped[key] = str(e)
+
+    def restored_by(*methods: str) -> List[Application]:
+        return [app for app in apps if restore_method(app) in methods]
 
     write_json_export(apps, str(root / "applist.json"), diagnostics, redacted=redacted)
     files["applist_json"] = "applist.json"
@@ -598,50 +617,57 @@ def write_restore_bundle_export(
     add_file(
         "winget",
         "winget-packages.json",
-        lambda path: write_winget_export(apps, path, redacted=redacted, exact_versions=exact_versions),
+        lambda path: write_winget_export(
+            restored_by("winget", "msstore"), path, redacted=redacted, exact_versions=exact_versions
+        ),
     )
-    add_file("pip", "requirements.txt", lambda path: write_pip_requirements_export(apps, path, redacted=redacted))
-    add_file("chocolatey", "packages.config", lambda path: write_choco_export(apps, path, redacted=redacted))
+    add_file("pip", "requirements.txt",
+             lambda path: write_pip_requirements_export(restored_by("pip"), path, redacted=redacted))
+    add_file("chocolatey", "packages.config",
+             lambda path: write_choco_export(restored_by("chocolatey"), path, redacted=redacted))
 
     _write_script(str(root / "restore-commands.ps1"), _restore_script(files))
     files["restore_commands"] = "restore-commands.ps1"
-    _write_unmatched_report(apps, str(root / "unmatched-skipped.md"), files)
+    _write_unmatched_report(apps, str(root / "unmatched-skipped.md"))
     files["unmatched_report"] = "unmatched-skipped.md"
 
-    manifest = {
-        "schema": f"AppListRestoreBundle/{APP_VERSION}",
+    return write_manifest(root, {
+        "schema": BUNDLE_SCHEMA,
+        "app_version": APP_VERSION,
         "generated": datetime.now().isoformat(),
         "redacted": redacted,
         "application_count": len(apps),
-        "files": files,
+        "coverage": count_restore_methods(apps),
         "skipped": skipped,
         "diagnostics": _diagnostic_dicts(diagnostics) if _has_reportable_diagnostics(diagnostics) else [],
-    }
-    (root / "manifest.json").write_text(json.dumps(manifest, indent=2, ensure_ascii=False), encoding="utf-8")
-    files["manifest"] = "manifest.json"
+    }, files)
 
-    if as_zip:
-        target.parent.mkdir(parents=True, exist_ok=True)
-        zip_tmp = target.with_suffix(".zip.tmp")
-        try:
-            with zipfile.ZipFile(zip_tmp, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-                for path in root.rglob("*"):
-                    if path.is_file():
-                        zf.write(path, path.relative_to(root))
-            if target.exists():
-                target.unlink()
-            zip_tmp.rename(target)
-        except BaseException:
-            zip_tmp.unlink(missing_ok=True)
-            raise
-    else:
+
+def _replace_with_zip(root: Path, target: Path):
+    zip_tmp = target.with_suffix(".zip.tmp")
+    try:
+        with zipfile.ZipFile(zip_tmp, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            for path in sorted(root.iterdir()):
+                zf.write(path, path.name)
+        os.replace(zip_tmp, target)
+    except BaseException:
+        zip_tmp.unlink(missing_ok=True)
+        raise
+
+
+def _replace_with_folder(root: Path, target: Path):
+    """Put the finished bundle in place, keeping the old folder until the new one is complete."""
+    with tempfile.TemporaryDirectory(prefix=".applist-", dir=target.parent) as workspace:
+        new, old = Path(workspace) / "new", Path(workspace) / "old"
+        shutil.copytree(root, new)
         if target.exists():
-            shutil.rmtree(target)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copytree(str(root), str(target))
-
-    staging_dir.cleanup()
-    return manifest
+            os.replace(target, old)
+        try:
+            os.replace(new, target)
+        except OSError:
+            if old.exists():
+                os.replace(old, target)
+            raise
 
 
 def _redact_export_record(record: Dict[str, Any]) -> Dict[str, Any]:
@@ -820,157 +846,6 @@ def write_diff_report(diff: Dict[str, Any], filepath: Optional[str] = None) -> s
             f.write(report)
 
     return report
-
-
-def _check_winget_packages(content: str, restore_commands: str) -> Tuple[List[str], List[str]]:
-    """Return the errors and warnings that decide whether winget can import a file."""
-    name = "winget-packages.json"
-    try:
-        data = json.loads(content)
-    except (json.JSONDecodeError, TypeError) as e:
-        return [f"Malformed {name}: {e}"], []
-    sources = data.get("Sources", []) if isinstance(data, dict) else None
-    if not isinstance(sources, list) or not all(isinstance(source, dict) for source in sources):
-        return [f"Malformed {name}: it doesn't hold a list of sources"], []
-
-    errors: List[str] = []
-    warnings: List[str] = []
-    if "$schema" not in data:
-        warnings.append(f"{name} missing $schema field")
-
-    created = data.get("CreationDate")
-    if created is not None and not _WINGET_DATE.fullmatch(str(created)):
-        repaired = f"{created}+00:00"
-        if _WINGET_DATE.fullmatch(repaired):
-            errors.append(
-                f"winget refuses {name} because its CreationDate has no time zone. To repair it, "
-                f"open the file in Notepad, change \"{created}\" to \"{repaired}\" and save. "
-                f"Then run: winget import -i {name} {WINGET_IMPORT_OPTIONS}"
-            )
-        else:
-            errors.append(
-                f"winget refuses {name} because its CreationDate isn't a date it can read. "
-                "Use this form: 2026-12-22T21:00:00-05:00"
-            )
-
-    packages = [
-        package
-        for source in sources
-        for package in (source.get("Packages") or [])
-        if isinstance(package, dict)
-    ]
-    if not packages:
-        warnings.append(f"{name} has no packages")
-    if any("PackageVersion" in package for package in packages):
-        warnings.append(
-            f"{name} keeps versions where winget doesn't read them, so the newest versions get installed"
-        )
-    local_ids = sum(
-        str(package.get("PackageIdentifier", "")).upper().startswith(("ARP\\", "MSIX\\"))
-        for package in packages
-    )
-    if local_ids:
-        warnings.append(
-            f"{local_ids} of {len(packages)} entries in {name} name programs that only the old PC "
-            "knows. Reinstall those by hand"
-        )
-    if packages and "winget import" in restore_commands and "--ignore-unavailable" not in restore_commands:
-        warnings.append(
-            "restore-commands.ps1 stops at the first package winget can't find. "
-            "Add --ignore-unavailable to its winget import line"
-        )
-    return errors, warnings
-
-
-def validate_restore_bundle(bundle_path: str) -> Dict[str, Any]:
-    """Validate a restore bundle directory or zip and return a structured report.
-
-    Returns a dict with 'valid' (bool), 'errors' (list), and 'warnings' (list).
-    """
-    target = Path(bundle_path).expanduser()
-    errors: List[str] = []
-    warnings: List[str] = []
-
-    if target.suffix.lower() == ".zip":
-        if not target.is_file():
-            return {"valid": False, "errors": [f"Bundle zip not found: {target}"], "warnings": []}
-        try:
-            zf = zipfile.ZipFile(target, "r")
-        except zipfile.BadZipFile:
-            return {"valid": False, "errors": [f"Not a valid zip file: {target}"], "warnings": []}
-    else:
-        zf = None
-        if not target.is_dir():
-            return {"valid": False, "errors": [f"Bundle directory not found: {target}"], "warnings": []}
-
-    try:
-        if zf is not None:
-            names = set(zf.namelist())
-            read = lambda name: zf.read(name).decode("utf-8") if name in names else None
-        else:
-            names = {p.name for p in target.iterdir() if p.is_file()}
-            read = lambda name: (target / name).read_text(encoding="utf-8") if name in names else None
-
-        if "manifest.json" not in names:
-            errors.append("Missing manifest.json")
-            return {"valid": False, "errors": errors, "warnings": warnings}
-
-        try:
-            manifest = json.loads(read("manifest.json"))
-        except (json.JSONDecodeError, TypeError) as e:
-            errors.append(f"Malformed manifest.json: {e}")
-            return {"valid": False, "errors": errors, "warnings": warnings}
-
-        declared_files = manifest.get("files", {})
-        for key, filename in declared_files.items():
-            if filename not in names:
-                errors.append(f"Manifest declares '{key}' as '{filename}' but file is missing")
-
-        if "applist.json" in names:
-            try:
-                applist_data = json.loads(read("applist.json"))
-                if not isinstance(applist_data.get("applications"), list):
-                    errors.append("applist.json missing 'applications' array")
-            except (json.JSONDecodeError, TypeError) as e:
-                errors.append(f"Malformed applist.json: {e}")
-        else:
-            errors.append("Missing applist.json (core inventory)")
-
-        if "winget-packages.json" in names:
-            winget_errors, winget_warnings = _check_winget_packages(
-                read("winget-packages.json"), read("restore-commands.ps1") or ""
-            )
-            errors.extend(winget_errors)
-            warnings.extend(winget_warnings)
-
-        if "requirements.txt" in names:
-            pip_content = read("requirements.txt")
-            if pip_content is not None:
-                pip_lines = [l.strip() for l in pip_content.splitlines() if l.strip() and not l.startswith("#")]
-                if not pip_lines:
-                    warnings.append("requirements.txt is empty")
-
-        if "packages.config" in names:
-            choco_content = read("packages.config")
-            if choco_content is not None and "<package " not in choco_content:
-                warnings.append("packages.config contains no <package> entries")
-
-        if "restore-commands.ps1" not in names:
-            warnings.append("Missing restore-commands.ps1")
-
-        skipped = manifest.get("skipped", {})
-        if skipped:
-            for key, reason in skipped.items():
-                warnings.append(f"Bundle skipped '{key}': {reason}")
-
-        return {
-            "valid": len(errors) == 0,
-            "errors": errors,
-            "warnings": warnings,
-        }
-    finally:
-        if zf is not None:
-            zf.close()
 
 
 def write_html_export(

@@ -11,6 +11,7 @@ from typing import List, Optional
 from . import APP_NAME, APP_VERSION
 from .constants import parse_include_sources
 from .scanner import ApplicationScanner
+from .bundles import describe_coverage, validate_restore_bundle
 from .exports import (
     count_without_winget_package,
     redact_diagnostics,
@@ -25,7 +26,6 @@ from .exports import (
     write_powershell_export,
     write_removal_script_export,
     write_restore_bundle_export,
-    validate_restore_bundle,
     diff_json_snapshots,
     write_diff_report,
 )
@@ -133,6 +133,7 @@ def run_cli(argv: List[str]) -> int:
                 print(f"  - {warning}", file=sys.stderr)
         if result["valid"]:
             print("Bundle is valid.")
+            print(describe_coverage(result["coverage"]))
             return 0
         else:
             print("Bundle validation failed.", file=sys.stderr)
@@ -316,6 +317,8 @@ def run_cli(argv: List[str]) -> int:
     if isinstance(result, dict):
         exported_count = result.get("application_count", len(apps))
     print(f"Exported {exported_count} applications to {output_path}")
+    if export_format == "bundle":
+        print(describe_coverage(result["coverage"]))
     if export_format == "winget":
         left_out = count_without_winget_package(apps)
         if left_out:

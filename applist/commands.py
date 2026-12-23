@@ -163,6 +163,18 @@ def winget_source(app: Application) -> str:
     return ""
 
 
+def restore_method(app: Application) -> str:
+    """Return what a restore bundle uses to put a row back, or '' for by hand.
+
+    A row gets one method, so an app never comes back twice.
+    """
+    if app.app_type == "Python Package":
+        return "pip"
+    if app.app_type == "Chocolatey":
+        return "chocolatey"
+    return winget_source(app)
+
+
 def _winget_id_literal(app: Application) -> str:
     if not winget_source(app) or _UNSAFE_PACKAGE_CHARS.search(app.winget_id):
         return ""
