@@ -265,6 +265,15 @@ class WingetScanTests(unittest.TestCase):
         added = self.scanner.applications[len(rows):]
         self.assertEqual([row.winget_id for row in added], ["Northwind.Client", "Wingtip.Browser"])
 
+    def test_a_store_package_that_cannot_be_removed_joins_too(self):
+        row = Application(
+            name="[Store] Player", source="Microsoft Store", app_type="Store App", signature_kind="System",
+            package_family="Tailspin.MediaPlayer_abcdefghjkmnp",
+        )
+        self.scan({"--details": sample("details-en.txt")}, rows=[row])
+
+        self.assertEqual((row.winget_id, row.winget_match), ("9NBLGGH00001", ""))
+
     def test_a_name_counts_only_when_one_row_has_it(self):
         listing = "\n".join((
             "Name          Id             Version Source",

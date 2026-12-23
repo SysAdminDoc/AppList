@@ -23,6 +23,7 @@ from .bundles import (
     write_manifest,
 )
 from .commands import (
+    appx_package_full_name,
     ScriptAction,
     build_script,
     chocolatey_package,
@@ -82,8 +83,8 @@ def redact_diagnostics(
 # Fields that hold what other people typed. AppList fills in the rest itself,
 # from fixed words such as "User" that can match an account name.
 _FREE_TEXT_FIELDS = (
-    "name", "publisher", "version", "winget_id", "winget_version", "chocolatey_id", "service_name", "upgrade_available",
-    "install_location", "executable_path",
+    "name", "publisher", "version", "winget_id", "winget_version", "chocolatey_id", "service_name", "package_family",
+    "upgrade_available", "install_location", "executable_path",
 )
 
 
@@ -174,6 +175,10 @@ def write_txt_export(
                 f.write(f"       Executable:       {app.executable_path}\n")
             if app.service_name:
                 f.write(f"       Service Name:     {app.service_name}\n")
+            if app.package_family:
+                f.write(f"       Package Family:   {app.package_family}\n")
+            if app.signature_kind:
+                f.write(f"       Signature Kind:   {app.signature_kind}\n")
             if app.uninstall_registry_key:
                 f.write(f"       Registry Key:     {app.uninstall_registry_key}\n")
             if app.uninstall_command:
@@ -228,6 +233,8 @@ def write_csv_export(apps: List[Application], filepath: str, *, redacted: bool =
             "Measured Size",
             "Bloatware",
             "Service Name",
+            "Package Family",
+            "Signature Kind",
             "Startup Impact",
         ])
         for app in apps:
@@ -780,6 +787,18 @@ def _pair_updates(
         name = str(record.get("service_name") or record.get("winget_id") or "")
         return (re.sub(r"_[0-9a-f]+$", "", name.casefold()),) if name else None
 
+    def by_family(record):
+        # AppList 1.9 knew a Store package only by its folder and full name, which hold its version.
+        if record.get("app_type") != "Store App":
+            return None
+        package = (
+            record.get("package_family")
+            or appx_package_full_name(record.get("uninstall_command") or "")
+            or os.path.basename(record.get("install_location") or "")
+        )
+        parts = package.casefold().split("_")
+        return (parts[0], parts[-1]) if len(parts) > 1 else None
+
     def by_name(record):
         # Tasks and services have no version, and two of them can share a name.
         return text(record, "name", "publisher", "source", "architecture") if record.get("version") else None
@@ -790,6 +809,7 @@ def _pair_updates(
         # A 32-bit program can become a 64-bit one in an update.
         ("upgrade code", by_code),
         ("service name", by_service),
+        ("package family", by_family),
         ("name and publisher", by_name),
     ):
         old_counts, new_counts = (Counter(map(key_of, records)) for records in (old_records, new_records))

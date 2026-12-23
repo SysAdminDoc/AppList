@@ -296,6 +296,15 @@ class RemovalActionTests(unittest.TestCase):
         self.assertEqual(action.script, "")
         self.assertIn("no way to remove", action.note)
 
+    def test_a_part_of_windows_is_left_out_of_the_removal_script(self):
+        for command in ("", f"Remove-AppxPackage {STORE_PACKAGE}"):
+            action = removal_action(Application(
+                name="Lock screen", app_type="Store App", signature_kind="System", uninstall_command=command
+            ))
+            self.assertEqual((action.script, action.note), (
+                "", "REVIEW: Lock screen: Windows lists no way to remove this program"
+            ))
+
     def test_redacting_does_not_make_a_program_removable(self):
         edge = Application(name="Edge", winget_id="Microsoft.Edge", uninstall_registry_key=r"HKLM\...\Microsoft Edge")
         with tempfile.TemporaryDirectory() as tmp:

@@ -184,6 +184,41 @@ def parse_include_sources(raw_sources: str) -> set:
     return selected or set(CANONICAL_SCAN_SOURCES)
 
 
+# Windows' own package API says what a package is called on screen, which
+# Get-AppxPackage doesn't. Each value is read by itself, because Windows can
+# fail to answer for one damaged package and that would end the whole list.
+STORE_SCRIPT = r'''
+function Read([scriptblock]$Value) { try { [string](& $Value) } catch { '' } }
+try {
+    $manager = [Windows.Management.Deployment.PackageManager, Windows.Management.Deployment, ContentType = WindowsRuntime]::new()
+    $packages = @(foreach ($p in $manager.FindPackagesForUser('')) {
+        $shown = -not ($p.IsFramework -or $p.IsResourcePackage)
+        [pscustomobject]@{
+            Name = $p.Id.Name
+            PackageFullName = $p.Id.FullName
+            PackageFamilyName = $p.Id.FamilyName
+            Version = $p.Id.FullName.Split('_')[1]
+            Architecture = Read { $p.Id.Architecture }
+            Publisher = $p.Id.Publisher
+            IsFramework = $p.IsFramework
+            IsResourcePackage = $p.IsResourcePackage
+            SignatureKind = Read { $p.SignatureKind }
+            DisplayName = Read { if ($shown) { $p.DisplayName } }
+            PublisherDisplayName = Read { if ($shown) { $p.PublisherDisplayName } }
+            InstallLocation = Read { if ($shown) { $p.InstalledLocation.Path } }
+        }
+    })
+    if (-not $packages) { throw 'no packages' }
+} catch {
+    $packages = @(Get-AppxPackage | Select-Object Name, PackageFullName, PackageFamilyName, Version, Publisher,
+        IsFramework, IsResourcePackage, InstallLocation,
+        @{ n = 'Architecture'; e = { [string]$_.Architecture } }, @{ n = 'SignatureKind'; e = { [string]$_.SignatureKind } })
+}
+ConvertTo-Json -InputObject $packages -Depth 2
+'''
+
+STORE_ARCHITECTURES = {"x86": "x86", "x64": "x64", "arm": "Arm", "arm64": "Arm64", "neutral": "neutral"}
+
 OEM_BLOATWARE_PUBLISHERS = {
     "cyberlink",
     "corel corporation",

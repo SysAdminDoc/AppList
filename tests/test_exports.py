@@ -321,6 +321,48 @@ class ExportTests(unittest.TestCase):
         self.assertEqual((added, removed), ([], []))
         self.assertCountEqual(changed, [("1.0", "2.0", "upgrade code"), ("1.1", "2.1", "upgrade code")])
 
+    def test_store_apps_from_an_older_applist_are_the_same_apps(self):
+        def package(name, version, folder=""):
+            return f"{folder}{name}_{version}_x64__abcdefghjkmnp"
+
+        def store(version, name="Contoso.Notes", **fields):
+            return {"name": "[Store] Contoso Notes", "publisher": "Contoso", "version": version,
+                    "source": "Microsoft Store", "app_type": "Store App", **fields}
+
+        folder = "C:\\Program Files\\WindowsApps\\"
+        new = store("2.0", package_family="Contoso.Notes_abcdefghjkmnp", architecture="x64",
+                    install_location=package("Contoso.Notes", "2.0", folder))
+        for case, old in (
+            ("removal command", store("1.0", name="[Store] Notes", architecture="UWP",
+                                      uninstall_command="Remove-AppxPackage " + package("Contoso.Notes", "1.0"))),
+            ("folder, which a redacted export keeps",
+             store("1.0", architecture="UWP", install_location=package("Contoso.Notes", "1.0", folder))),
+            ("part of Windows", store("1.0", architecture="UWP",
+                                      install_location=r"C:\Windows\SystemApps\Contoso.Notes_abcdefghjkmnp")),
+        ):
+            with self.subTest(case):
+                self.assertEqual(self._changes([old], [new]), ([], [], [("1.0", "2.0", "package family")]))
+        for case, old in (
+            ("another app", store("1.0", architecture="UWP", install_location=package("Contoso.Mail", "1.0", folder))),
+            ("another publisher", store("1.0", architecture="UWP",
+                                        install_location=r"C:\Windows\SystemApps\Contoso.Notes_zzzzzzzzzzzzz")),
+            ("nothing recorded", store("1.0", architecture="UWP")),
+            ("not a Store app", store("1.0", architecture="UWP", app_type="Desktop (Unregistered)",
+                                      install_location=r"D:\Contoso.Notes_abcdefghjkmnp")),
+        ):
+            with self.subTest(case):
+                self.assertEqual(self._changes([old], [new]), (["2.0"], ["1.0"], []))
+
+    def test_a_store_update_is_a_version_change(self):
+        old, new = ({
+            "name": "[Store] Contoso Notes", "version": version, "source": "Microsoft Store", "app_type": "Store App",
+            "architecture": "x64", "package_family": "Contoso.Notes_abcdefghjkmnp",
+            "install_location": rf"C:\Program Files\WindowsApps\Contoso.Notes_{version}_x64__abcdefghjkmnp",
+        } for version in ("1.0", "2.0"))
+        self.assertEqual(self._changes([old], [new]), ([], [], [("1.0", "2.0", "identity")]))
+        other = {**new, "architecture": "x86"}
+        self.assertEqual(self._changes([old], [new, other])[0], ["2.0"])
+
     def test_side_by_side_versions_never_pair(self):
         one, two, three = self._msi("1.0", "{A}"), self._msi("2.0", "{B}"), self._msi("3.0", "{C}")
         self.assertEqual(self._changes([one], [one, two]), (["2.0"], [], []))
@@ -846,6 +888,18 @@ class ExportTests(unittest.TestCase):
                 rows = list(csv.reader(f))
         self.assertEqual(rows[0][-1], "Startup Impact")
         self.assertEqual(rows[1][-1], "High")
+
+    def test_store_package_details_reach_the_csv_and_text_reports(self):
+        app = Application(name="Notes", app_type="Store App", package_family="Contoso.Notes_abc", signature_kind="Store")
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "apps.csv"
+            write_csv_export([app], str(path))
+            with open(path, newline="", encoding="utf-8-sig") as f:
+                row = next(csv.DictReader(f))
+            write_txt_export([app], str(path))
+            text = path.read_text(encoding="utf-8")
+        self.assertEqual((row["Package Family"], row["Signature Kind"]), ("Contoso.Notes_abc", "Store"))
+        self.assertRegex(text, r"Package Family: +Contoso\.Notes_abc\n +Signature Kind: +Store\n")
 
     def test_left_out_count_matches_a_redacted_winget_file(self):
         apps = [

@@ -286,6 +286,136 @@ class ScannerTests(unittest.TestCase):
         self.assertEqual(run_mock.call_args.args[0][0], "powershell")
         self.assertEqual(run_mock.call_args.kwargs["timeout"], 60)
 
+    @staticmethod
+    def store_package(name, version="1.0.0.0", architecture="X64", publisher_id="abcdefghjkmnp", **values):
+        full_name = f"{name}_{version}_{architecture.lower()}__{publisher_id}"
+        return {
+            "Name": name, "Version": version, "Architecture": architecture, "PackageFullName": full_name,
+            "PackageFamilyName": f"{name}_{publisher_id}", "Publisher": "CN=12345678-ABCD", "SignatureKind": "Store",
+            "PublisherDisplayName": "Contoso", "InstallLocation": "C:\\Program Files\\WindowsApps\\" + full_name,
+            "IsFramework": False, "IsResourcePackage": False, **values,
+        }
+
+    def scan_store(self, *packages, scanner=None):
+        scanner = scanner or ApplicationScanner()
+        completed = mock.Mock(returncode=0, stdout=json.dumps(packages))
+        with mock.patch.object(scanner, "_run_command", return_value=completed):
+            return scanner.scan_store_apps()
+
+    def test_store_rows_are_told_apart_by_package_family_and_architecture(self):
+        apps = self.scan_store(
+            self.store_package("Contoso.Notes.App", DisplayName="Contoso Notes"),
+            self.store_package("Contoso.Mail.App", DisplayName="Contoso Mail", Architecture="Arm64"),
+            self.store_package("Contoso.Codec", DisplayName="Codec", Architecture="X86"),
+            self.store_package("Contoso.Codec", DisplayName="Codec", SignatureKind="Developer"),
+            self.store_package("Contoso.Codec", DisplayName="Codec", SignatureKind="Developer"),
+            self.store_package("Contoso.Fonts", DisplayName="Fonts", Architecture="Neutral"),
+        )
+
+        self.assertEqual([(app.name, app.architecture, app.signature_kind, app.publisher) for app in apps], [
+            ("[Store] Contoso Notes", "x64", "Store", "Contoso"),
+            ("[Store] Contoso Mail", "Arm64", "Store", "Contoso"),
+            ("[Store] Codec (Contoso.Codec)", "x86", "Store", "Contoso"),
+            ("[Store] Codec (Contoso.Codec)", "x64", "Developer", "Contoso"),
+            ("[Store] Fonts", "neutral", "Store", "Contoso"),
+        ])
+        self.assertEqual(apps[0].package_family, "Contoso.Notes.App_abcdefghjkmnp")
+        self.assertEqual(len({app.identity_key for app in apps}), 5)
+
+    def test_store_libraries_are_left_out_by_what_windows_says_they_are(self):
+        scanner = ApplicationScanner()
+        apps = self.scan_store(
+            self.store_package("Contoso.FrameworkDesigner", DisplayName="Framework Designer"),
+            self.store_package("Contoso.Runtime", IsFramework=True),
+            self.store_package("Contoso.Notes.Language", IsResourcePackage=True),
+            scanner=scanner,
+        )
+
+        self.assertEqual([app.name for app in apps], ["[Store] Framework Designer"])
+        for family, library in {
+            "contoso.frameworkdesigner_abcdefghjkmnp": False,
+            "contoso.runtime_abcdefghjkmnp": True,
+            # Nothing but the name to go by for one the Store scan never saw.
+            "Microsoft.VCLibs.140.00_8wekyb3d8bbwe": True,
+            "Contoso.Paint_abcdefghjkmnp": False,
+        }.items():
+            self.assertEqual(scanner._is_store_framework(family), library, family)
+
+    def test_a_store_app_keeps_its_identity_across_an_update(self):
+        before, after = (
+            self.scan_store(self.store_package("Contoso.Notes", version, DisplayName=name))[0]
+            for version, name in (("1.0.0.0", "Contoso Notes"), ("2.0.0.0", "Contoso Notes 2"))
+        )
+
+        self.assertEqual(before.identity_key, after.identity_key)
+        self.assertNotEqual(before.install_location, after.install_location)
+
+    def test_store_apps_show_under_their_own_names_only_when_windows_knows_them(self):
+        for names, expected, warned in (
+            ({"DisplayName": "Notes: Café"}, "[Store] Notes: Café", False),
+            ({}, "[Store] Quick Notes", True),
+        ):
+            with self.subTest(names):
+                scanner = ApplicationScanner()
+                with mock.patch.object(scanner, "_log_warning") as warning:
+                    apps = self.scan_store(self.store_package("Contoso.QuickNotes", **names), scanner=scanner)
+                self.assertEqual([app.name for app in apps], [expected])
+                self.assertEqual(warning.called, warned)
+
+    def test_store_packages_with_one_name_on_screen_say_which_they_are(self):
+        apps = self.scan_store(
+            self.store_package("Contoso.Shell.One", DisplayName="Shell Pack"),
+            self.store_package("Contoso.Shell.Two", DisplayName="Shell Pack"),
+        )
+
+        self.assertEqual(
+            [app.name for app in apps],
+            ["[Store] Shell Pack (Contoso.Shell.One)", "[Store] Shell Pack (Contoso.Shell.Two)"],
+        )
+
+    def test_a_part_of_windows_has_no_removal_command(self):
+        packages = [
+            self.store_package("Contoso.LockScreen", DisplayName="Lock", SignatureKind="System"),
+            self.store_package("Contoso.Notes", DisplayName="Notes"),
+        ]
+
+        self.assertEqual([app.uninstall_command for app in self.scan_store(*packages)], [
+            "", "Remove-AppxPackage Contoso.Notes_1.0.0.0_x64__abcdefghjkmnp",
+        ])
+
+    def test_provisioned_libraries_follow_the_store_scan(self):
+        scanner = ApplicationScanner()
+        self.scan_store(self.store_package("Contoso.FrameworkDesigner", DisplayName="Designer"),
+                        self.store_package("Contoso.Runtime", IsFramework=True), scanner=scanner)
+        packages = [
+            {"DisplayName": name, "PublisherId": "abcdefghjkmnp", "Version": "1.0", "PackageName": f"{name}_1.0"}
+            for name in ("Contoso.FrameworkDesigner", "Contoso.Runtime", "Contoso.Camera")
+        ]
+        completed = mock.Mock(returncode=0, stdout=json.dumps(packages))
+        with mock.patch.object(scanner, "_run_command", return_value=completed):
+            apps = scanner.scan_provisioned_packages()
+
+        self.assertEqual(
+            [app.name for app in apps], ["[Provisioned] Contoso.FrameworkDesigner", "[Provisioned] Contoso.Camera"]
+        )
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows only")
+    def test_windows_answers_the_store_script_both_ways(self):
+        with_names, without = ApplicationScanner(), ApplicationScanner()
+        apps = with_names.scan_store_apps()
+        fallback = scanner_module.STORE_SCRIPT.replace("]::new()", "]::missing()")
+        self.assertNotEqual(fallback, scanner_module.STORE_SCRIPT)
+        with mock.patch.object(scanner_module, "STORE_SCRIPT", fallback), mock.patch.object(without, "_log_warning"):
+            plain = without.scan_store_apps()
+
+        self.assertTrue(apps)
+        self.assertEqual(
+            {(app.identity_key, app.signature_kind) for app in apps},
+            {(app.identity_key, app.signature_kind) for app in plain},
+        )
+        self.assertEqual(with_names._store_frameworks, without._store_frameworks)
+        self.assertTrue(all(app.architecture and app.signature_kind and app.install_location for app in apps))
+
     def test_program_files_scan_finds_executables_and_skips_seen_names(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

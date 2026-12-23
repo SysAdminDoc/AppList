@@ -228,7 +228,8 @@ def local_key(package: Dict[str, str]) -> Tuple[str, str]:
 def row_key(app: Application) -> Tuple[str, str]:
     """Return what local_key says for the package this row belongs to."""
     if app.app_type == "Store App":
-        return app.source, appx_family_name(appx_package_full_name(app.uninstall_command)).casefold()
+        family = app.package_family or appx_family_name(appx_package_full_name(app.uninstall_command))
+        return app.source, family.casefold()
     return app.source, app.uninstall_registry_key.rpartition("\\")[2].casefold()
 
 

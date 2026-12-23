@@ -269,8 +269,8 @@ def _startup_removal(app: Application) -> ScriptAction:
 
 
 def removal_blocked(app: Application) -> bool:
-    """Return True for a program whose registry entry says Windows can't remove it."""
-    return bool(app.uninstall_registry_key) and not app.uninstall_command
+    """Return True for a program Windows won't remove, by its registry entry or because it's part of Windows."""
+    return app.signature_kind == "System" or bool(app.uninstall_registry_key) and not app.uninstall_command
 
 
 def removal_action(app: Application, blocked: bool = False) -> Optional[ScriptAction]:
@@ -281,6 +281,9 @@ def removal_action(app: Application, blocked: bool = False) -> Optional[ScriptAc
     app_type = app.app_type
     recorded = app.uninstall_command
 
+    if blocked or removal_blocked(app):
+        # winget needs the same recorded command, so it can't remove these either.
+        return _review(app, "Windows lists no way to remove this program")
     if app_type == "Store App":
         package = appx_package_full_name(recorded)
         if package:
@@ -317,9 +320,6 @@ def removal_action(app: Application, blocked: bool = False) -> Optional[ScriptAc
             f"py -m pip uninstall -y {ps_quote(app.name)}", package_manager=True, per_user=True
         )
 
-    if blocked or removal_blocked(app):
-        # winget needs the same recorded command, so it can't remove these either.
-        return _review(app, "Windows lists no way to remove this program")
     # A winget row says whose it is only through the key it's installed under.
     per_user = app.architecture == "User" or (
         app_type == "Winget" and not app.uninstall_registry_key.startswith("HKEY_LOCAL_MACHINE")

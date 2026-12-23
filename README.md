@@ -20,7 +20,7 @@ A Windows application inventory tool for scanning, cataloging, comparing, and ex
 
 ### Comprehensive Scanning
 - Registry uninstall keys from HKLM 64-bit, HKLM 32-bit, and HKCU
-- Microsoft Store / AppX packages via PowerShell
+- Microsoft Store apps and other packaged apps, under the names Windows shows for them
 - Program Files folders that no installed program owns, named after the program inside
 - Chocolatey, Scoop, and Python pip package inventories
 - Winget package IDs, updates and pins, matched to each program by its uninstall key or Store package rather than its name

@@ -11,6 +11,7 @@ import subprocess
 import sys
 import threading
 import winreg
+from collections import Counter
 from datetime import datetime, timedelta
 from pathlib import Path
 from time import monotonic
@@ -19,7 +20,7 @@ from typing import Callable, Dict, List, Optional, Sequence, Tuple
 from . import winget
 from .fileinfo import read_version_info
 from .models import Application, ScanDiagnostic, ScanResult
-from .commands import ps_quote, system_path, winget_id_source, winget_source
+from .commands import appx_family_name, ps_quote, system_path, winget_id_source, winget_source
 from .services import read_service_states, resolve_text
 from .constants import (
     REGISTRY_PATHS,
@@ -27,6 +28,8 @@ from .constants import (
     SCAN_SOURCES,
     OEM_BLOATWARE_PUBLISHERS,
     OEM_BLOATWARE_NAME_PATTERNS,
+    STORE_ARCHITECTURES,
+    STORE_SCRIPT,
     SERVICE_PER_SIGN_IN_COPY,
     SERVICE_PER_USER,
     SERVICE_PROGRAM,
@@ -179,6 +182,7 @@ class ApplicationScanner:
         self._active_diagnostic: Optional[ScanDiagnostic] = None
         self._known_winget_version: Optional[Tuple[int, ...]] = None
         self._chocolatey_keys: Dict[str, str] = {}  # uninstall key -> the package that made it
+        self._store_frameworks: Dict[str, bool] = {}  # Store package family -> is it only a shared library
         self._scan_stage_total = len(self.SCAN_STAGES)
         self._scan_stage_index = 0
 
@@ -821,7 +825,7 @@ class ApplicationScanner:
                 package_name = str(pkg.get("PackageName") or "").strip()
                 if not display:
                     continue
-                if any(x in display.lower() for x in (".net", "vclibs", "framework", "microsoft.ui")):
+                if self._is_store_framework(f"{display}_{pkg.get('PublisherId') or ''}"):
                     continue
                 norm = self._normalize_name(f"provisioned{display}")
                 if norm in self.seen_apps:
@@ -1538,69 +1542,75 @@ class ApplicationScanner:
             app.publisher = info.get("CompanyName", "")
         return app
 
-    @staticmethod
-    def _is_store_framework(package_name: str) -> bool:
+    def _is_store_framework(self, family: str) -> bool:
         """Return True for shared libraries that come along with the apps that need them."""
-        return any(part in package_name.lower() for part in (".net", "vclibs", "framework", "microsoft.ui"))
+        known = self._store_frameworks.get(family.casefold())
+        if known is not None:
+            return known
+        # The Store scan failed or never saw this package, which leaves only its name to go by.
+        return any(part in family.lower() for part in (".net", "vclibs", "framework", "microsoft.ui"))
 
     def scan_store_apps(self) -> List[Application]:
-        """Scan Microsoft Store / UWP applications."""
+        """Scan Microsoft Store and other packaged applications."""
         apps = []
 
         try:
-            result = self._run_powershell(
-                "Get-AppxPackage | Select-Object Name, Publisher, Version, InstallLocation, PackageFullName | ConvertTo-Json",
-                timeout=60,
-                label="Microsoft Store",
-            )
+            result = self._run_powershell(STORE_SCRIPT, timeout=60, label="Microsoft Store")
+            if result.returncode != 0 or not result.stdout.strip():
+                return apps
+            packages = json.loads(result.stdout)
+            if not isinstance(packages, list):
+                packages = [packages]
+            packages = [package for package in packages if package.get("Name")]
+            for package in packages:
+                family = package.get("PackageFamilyName") or appx_family_name(package.get("PackageFullName") or "")
+                package["PackageFamilyName"] = family
+                self._store_frameworks[family.casefold()] = bool(package.get("IsFramework"))
+            packages = [
+                package for package in packages if not package.get("IsFramework") and not package.get("IsResourcePackage")
+            ]
+            if packages and not any(package.get("DisplayName") for package in packages):
+                self._log_warning(
+                    "Windows didn't say what Microsoft Store apps are called, so their names come from their packages"
+                )
 
-            if result.returncode == 0 and result.stdout.strip():
-                packages = json.loads(result.stdout)
-                if not isinstance(packages, list):
-                    packages = [packages]
+            # Several parts of Windows have one name on screen between them.
+            shown = Counter(package.get("DisplayName") for package in packages)
+            rows: Dict[Tuple[str, str], Application] = {}
+            for index, package in enumerate(packages):
+                if self._cancelled:
+                    break
+                self._update_progress(index / len(packages))
 
-                total = len(packages)
-                for idx, pkg in enumerate(packages):
-                    if self._cancelled:
-                        break
-
-                    self._update_progress(idx / total)
-
-                    name = pkg.get("Name", "")
-                    if not name:
-                        continue
-
-                    if self._is_store_framework(name):
-                        continue
-
-                    # Create friendly name
-                    display_name = name.split(".")[-1] if "." in name else name
-                    display_name = re.sub(r'([a-z])([A-Z])', r'\1 \2', display_name)
-
-                    norm_name = self._normalize_name(display_name)
-                    if norm_name in self.seen_apps:
-                        continue
-                    self.seen_apps.add(norm_name)
-
-                    publisher = pkg.get("Publisher", "")
-                    # Clean up publisher string
-                    if publisher:
-                        pub_match = re.search(r'CN=([^,]+)', publisher)
-                        if pub_match:
-                            publisher = pub_match.group(1)
-
-                    app = Application(
-                        name=f"[Store] {display_name}",
-                        publisher=publisher,
-                        version=pkg.get("Version", ""),
-                        install_location=pkg.get("InstallLocation", ""),
-                        uninstall_registry_key="",
-                        uninstall_command=f"Remove-AppxPackage {pkg.get('PackageFullName', '')}",
-                        source="Microsoft Store",
-                        architecture="UWP",
-                        app_type="Store App",
-                    )
-                    apps.append(app)
+                name = package["Name"]
+                display_name = package.get("DisplayName") or re.sub(
+                    r"([a-z])([A-Z])", r"\1 \2", name.rpartition(".")[2] or name
+                )
+                self.seen_apps.add(self._normalize_name(display_name))
+                if shown[package.get("DisplayName")] > 1 and package.get("DisplayName"):
+                    display_name = f"{display_name} ({name})"
+                company = re.search(r"CN=([^,]+)", package.get("Publisher") or "")
+                kind = package.get("SignatureKind") or ""
+                architecture = package.get("Architecture") or ""
+                app = Application(
+                    name=f"[Store] {display_name}",
+                    publisher=package.get("PublisherDisplayName") or (
+                        company.group(1) if company else package.get("Publisher") or ""
+                    ),
+                    version=package.get("Version") or "",
+                    install_location=package.get("InstallLocation") or "",
+                    # Windows refuses to remove the packages it's made of.
+                    uninstall_command="" if kind == "System" else (
+                        f"Remove-AppxPackage {package.get('PackageFullName') or ''}"
+                    ),
+                    source="Microsoft Store",
+                    architecture=STORE_ARCHITECTURES.get(architecture.lower(), architecture),
+                    app_type="Store App",
+                    package_family=package["PackageFamilyName"],
+                    signature_kind=kind,
+                )
+                rows.setdefault((app.package_family or name, app.architecture), app)
+            apps.extend(rows.values())
 
         except (FileNotFoundError, subprocess.TimeoutExpired, subprocess.SubprocessError,
                 json.JSONDecodeError, OSError, TypeError) as e:
@@ -2168,6 +2178,7 @@ class ApplicationScanner:
         self.applications = []
         self.scan_diagnostics = []
         self._chocolatey_keys = {}
+        self._store_frameworks = {}
         self._active_diagnostic = None
         self._scan_stage_total = len(self.SCAN_STAGES)
         self._scan_stage_index = 0

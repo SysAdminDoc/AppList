@@ -1359,6 +1359,7 @@ class AppListWindow(ctk.CTk):
                 searchable = (
                     f"{app.name} {app.publisher} {app.version} {app.install_location} "
                     f"{app.uninstall_registry_key} {app.source} {app.app_type} {app.winget_id} {app.service_name} "
+                    f"{app.package_family} {app.signature_kind} "
                     f"{app.last_used_date} {app.executable_path} {app.sha256_hash} {app.virustotal_url} "
                     f"{app.consistency_status}"
                 ).lower()
