@@ -22,10 +22,13 @@ All notable changes to AppList will be documented in this file.
 - Exports moved into one Export menu. Columns, baselines and diagnostics are in a Tools menu beside it.
 - A cancelled or failed scan no longer empties the window. The last full scan stays, and you can switch to the rows the unfinished one found. Those are labeled as partial, exports of them have PARTIAL in the file name, and they can't be saved or compared as a baseline.
 - AppList no longer runs a program's own uninstall command, because any other program could have changed it. The right-click menu copies the command for you to check and can open Installed apps in Windows Settings. MSI and Microsoft Store apps still uninstall from the menu, and AppList now tells you whether it worked.
+- Services have a Service Name column in the CSV export. Their short names used to sit in the Winget ID column, where the "Winget Matched" filter counted them as matches.
 - The PowerShell install script gets the newest version of each winget package. Add `--exact-versions` for the versions you had.
 
 ### Fixed
 - Programs you installed normally no longer show up a second time as "Desktop (Unregistered)" or "Portable". AppList now checks each folder against the install location, icon and uninstaller that every installed program registers. Packages that register no folder at all are matched by name and version.
+- Services come straight from the registry in well under a second. One slow PowerShell call used to leave the list empty on a busy PC.
+- Services that Windows copies for each sign-in, such as `CDPUserSvc_1f3a9`, are listed once under their real name. Every comparison used to show the old copies as removed and the new ones as added.
 - A folder inside `AppData\Local\Programs` is listed once instead of by both folder scans.
 - AppList picks the same main program for a folder on every scan, and never the uninstaller or a bundled Visual C++ runtime.
 - Updating an MSI program shows as a version change in a comparison. It used to show as one app removed and another added.

@@ -51,7 +51,7 @@ _PACKAGE_VERSION = re.compile(r"[A-Za-z0-9][A-Za-z0-9 .+_~()-]*")
 # to even when PowerShell passes them through literally.
 _UNSAFE_PACKAGE_CHARS = re.compile(r'[\s"&|<>^%;,\\/:*?\x00-\x1f\x7f-\x9f]')
 
-# These rows aren't programs. Some of them reuse winget_id for their own names.
+# These rows aren't programs. AppList 1.9 put the service name in winget_id.
 _NOT_A_PACKAGE = {
     "Driver", "Scheduled Task", "Service", "Startup", "Windows Feature", "WSL Distro",
 }

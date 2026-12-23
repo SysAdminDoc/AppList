@@ -167,8 +167,9 @@ def run_cli(argv: List[str]) -> int:
         installed_norms = set()
         for app in apps:
             installed_norms.add(app.name.lower().strip())
-            if app.winget_id:
-                installed_norms.add(app.winget_id.lower().strip())
+            for name in (app.winget_id, app.service_name):
+                if name:
+                    installed_norms.add(name.lower().strip())
 
         missing = []
         present = []

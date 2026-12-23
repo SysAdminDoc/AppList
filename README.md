@@ -30,7 +30,7 @@ A Windows application inventory tool for scanning, cataloging, comparing, and ex
 - Centralized command execution with cancellation, timeouts, encoding fallbacks, bounded stderr, and accurate scan-stage progress
 - Package-manager consistency audit for Chocolatey/Scoop rows without local app evidence
 - Startup-item scanner for registry Run keys and Startup folders, with High/Low impact rating
-- Windows services inventory (with a safe disable command per service)
+- Windows services with their start mode and whether they're running (and a safe disable command per service)
 - Scheduled-task inventory (non-Microsoft, non-disabled tasks)
 - AppX provisioned-package scan — the system-wide debloat surface that reinstalls for new users (needs admin)
 - Portable apps in your own tools folders, leaving out anything an installed program already owns

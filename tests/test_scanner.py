@@ -506,13 +506,13 @@ class ScannerTests(unittest.TestCase):
         empty = mock.Mock(returncode=0, stdout="", stderr="")
         with mock.patch.object(scanner, "_run_command", return_value=empty) as run_mock:
             for collect in (
-                scanner.scan_store_apps, scanner.scan_services, scanner.scan_scheduled_tasks,
+                scanner.scan_store_apps, scanner.scan_scheduled_tasks,
                 scanner.scan_windows_features, scanner.scan_provisioned_packages,
             ):
                 collect()
 
         scripts = [call.args[0][-1] for call in run_mock.call_args_list if call.args[0][0] == "powershell"]
-        self.assertEqual(len(scripts), 5)
+        self.assertEqual(len(scripts), 4)
         for script in scripts:
             self.assertTrue(script.startswith("[Console]::OutputEncoding"), script)
 
@@ -839,22 +839,6 @@ class ScannerTests(unittest.TestCase):
 
     # ── Folded-in SoftwareScannerGUI sources ────────────────────────────────
 
-    def test_services_scan_disables_not_deletes(self):
-        payload = [{
-            "Name": "Fabrikam", "DisplayName": "Fabrikam Updater",
-            "StartMode": "Auto", "State": "Running",
-            "PathName": r"C:\Program Files\Fabrikam\svc.exe",
-        }]
-        completed = mock.Mock(returncode=0, stdout=json.dumps(payload), stderr="")
-        scanner = ApplicationScanner()
-        with mock.patch.object(scanner, "_run_command", return_value=completed) as run_mock:
-            apps = scanner.scan_services()
-        self.assertEqual(len(apps), 1)
-        self.assertEqual(apps[0].app_type, "Service")
-        self.assertIn("Set-Service", apps[0].uninstall_command)
-        self.assertIn("Disabled", apps[0].uninstall_command)
-        self.assertEqual(run_mock.call_args.args[0][0], "powershell")
-
     def test_scheduled_tasks_skip_microsoft_and_disabled(self):
         payload = [
             {"TaskName": "FabrikamUpdate", "TaskPath": "\\", "State": "Ready", "Author": "Fabrikam"},
@@ -883,12 +867,10 @@ class ScannerTests(unittest.TestCase):
             {app.name: app.uninstall_command for app in apps}, {"Built In": "", "Normal": command}
         )
 
-    def test_recorded_service_and_task_commands_quote_names_literally(self):
+    def test_recorded_task_commands_quote_names_literally(self):
         scanner = ApplicationScanner()
-        service = [{"Name": "O'Neil$(calc)", "DisplayName": "O'Neil Sync"}]
         task = [{"TaskName": "Tick $(calc)", "TaskPath": "\\O'Neil\\", "State": "Ready"}]
         for payload, scan, expected in (
-            (service, scanner.scan_services, "Set-Service -Name 'O''Neil$(calc)' -StartupType Disabled"),
             (task, scanner.scan_scheduled_tasks,
              "Disable-ScheduledTask -TaskName 'Tick $(calc)' -TaskPath '\\O''Neil\\'"),
         ):

@@ -35,6 +35,7 @@ def build_application_identity(
     uninstall_registry_key: Any = "",
     uninstall_command: Any = "",
     winget_id: Any = "",
+    service_name: Any = "",
     identity_key: Any = "",
 ) -> str:
     """Return a stable, privacy-safe identity key for an application record.
@@ -50,8 +51,9 @@ def build_application_identity(
     source_value = _identity_normalize(source or app_type or "unknown")
     if uninstall_registry_key:
         evidence = f"registry:{_identity_normalize(uninstall_registry_key)}"
-    elif winget_id:
-        evidence = f"winget:{_identity_normalize(winget_id)}"
+    elif winget_id or service_name:
+        # AppList 1.9 kept a service's name in winget_id, and its exports have to compare equal.
+        evidence = f"winget:{_identity_normalize(winget_id or service_name)}"
     elif install_location:
         evidence = f"location:{_identity_path(install_location)}"
     elif executable_path:
@@ -88,6 +90,7 @@ def application_identity(record: Mapping[str, Any]) -> str:
             "uninstall_registry_key",
             "uninstall_command",
             "winget_id",
+            "service_name",
             "identity_key",
         )
     })
@@ -140,6 +143,7 @@ class Application:
     winget_id: str = ""
     winget_match: str = ""  # "name" when only the display name ties winget_id to this row
     chocolatey_id: str = ""  # the Chocolatey package that installed this program
+    service_name: str = ""  # what Windows calls a service, behind its display name
     upgrade_available: str = ""  # "Update Available" if newer version exists in winget, else ""
     ghost: bool = False  # True if install_location doesn't exist on disk
     pin_status: str = ""  # "Pinned", "Gating X.Y.*", "Blocking" — from winget pin list
@@ -163,6 +167,7 @@ class Application:
             uninstall_registry_key=self.uninstall_registry_key,
             uninstall_command=self.uninstall_command,
             winget_id=self.winget_id,
+            service_name=self.service_name,
             identity_key=self.identity_key,
         )
 
@@ -193,5 +198,6 @@ class Application:
             self.consistency_status,
             self.measured_size,
             self.bloatware,
+            self.service_name,
             self.startup_impact,
         ]

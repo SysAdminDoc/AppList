@@ -20,12 +20,18 @@ from . import winget
 from .fileinfo import read_version_info
 from .models import Application, ScanDiagnostic, ScanResult
 from .commands import ps_quote, system_path, winget_id_source, winget_source
+from .services import read_service_states, resolve_text
 from .constants import (
     REGISTRY_PATHS,
     ROW_SOURCES,
     SCAN_SOURCES,
     OEM_BLOATWARE_PUBLISHERS,
     OEM_BLOATWARE_NAME_PATTERNS,
+    SERVICE_PER_SIGN_IN_COPY,
+    SERVICE_PER_USER,
+    SERVICE_PROGRAM,
+    SERVICE_START_MODES,
+    SERVICES_PATH,
     STARTUP_HIGH_IMPACT,
 )
 
@@ -689,46 +695,54 @@ class ApplicationScanner:
         return apps
 
     def scan_services(self) -> List[Application]:
-        """Scan Windows services (folded in from SoftwareScannerGUI)."""
+        """List Windows services from the registry, and ask Windows which ones run."""
         apps: List[Application] = []
         try:
-            result = self._run_powershell(
-                "Get-CimInstance Win32_Service | Select-Object Name, DisplayName, "
-                "StartMode, State, PathName | ConvertTo-Json -Depth 2",
-                timeout=45,
-                label="Windows services",
-            )
-            if result.returncode != 0 or not (result.stdout or "").strip():
-                return apps
-            data = json.loads(result.stdout)
-            if isinstance(data, dict):
-                data = [data]
-            for svc in data:
-                if self._cancelled:
-                    break
-                name = str(svc.get("DisplayName") or svc.get("Name") or "").strip()
-                short = str(svc.get("Name") or "").strip()
-                if not name:
-                    continue
-                norm = self._normalize_name(name)
-                if norm in self.seen_apps:
-                    continue
-                self.seen_apps.add(norm)
-                start_mode = str(svc.get("StartMode") or "").strip()
-                state = str(svc.get("State") or "").strip()
-                apps.append(Application(
-                    name=name,
-                    executable_path=str(svc.get("PathName") or "").strip().strip('"'),
-                    uninstall_command=f"Set-Service -Name {ps_quote(short)} -StartupType Disabled",
-                    source="Service",
-                    app_type="Service",
-                    architecture=start_mode,
-                    consistency_status=state,
-                    winget_id=short,
-                ))
-        except (FileNotFoundError, subprocess.TimeoutExpired, subprocess.SubprocessError,
-                json.JSONDecodeError, OSError) as e:
+            states = read_service_states()
+        except (AttributeError, OSError) as e:
+            states = {}
+            self._log_warning(f"Windows didn't say which services are running: {e}")
+        unreadable = 0
+        try:
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, SERVICES_PATH, 0, winreg.KEY_READ) as services:
+                for i in range(winreg.QueryInfoKey(services)[0]):
+                    if self._cancelled:
+                        break
+                    try:
+                        short = winreg.EnumKey(services, i)
+                        with winreg.OpenKey(services, short) as key:
+                            kind = self._get_registry_value(key, "Type", "0")
+                            kind = int(kind) if kind.isdecimal() else 0
+                            # Drivers have a scan of their own. Windows copies some services for
+                            # each sign-in, under a new name every time, so list the original.
+                            if not kind & SERVICE_PROGRAM or kind & SERVICE_PER_SIGN_IN_COPY:
+                                continue
+                            name = resolve_text(self._get_registry_value(key, "DisplayName")).strip()
+                            command = os.path.expandvars(self._get_registry_value(key, "ImagePath")).strip()
+                            start = self._get_registry_value(key, "Start")
+                    except OSError:
+                        unreadable += 1
+                        continue
+                    state = states.get(short.casefold(), "")
+                    if kind & SERVICE_PER_USER:
+                        copies = re.compile(re.escape(short.casefold()) + r"_[0-9a-f]+")
+                        found = {value for copy, value in states.items() if copies.fullmatch(copy)}
+                        state = min(found, default="")  # "Stopped" sorts after every other state
+                    program = _PROGRAM_PATH.search(command)
+                    apps.append(Application(
+                        name=name or short,
+                        service_name=short,
+                        executable_path=program[0] if program else command.strip('"'),
+                        uninstall_command=f"Set-Service -Name {ps_quote(short)} -StartupType Disabled",
+                        source="Service",
+                        app_type="Service",
+                        architecture=SERVICE_START_MODES.get(start, ""),
+                        consistency_status=state,
+                    ))
+        except OSError as e:
             self._log_warning(f"Service scan failed: {e}")
+        if unreadable:
+            self._log_warning(f"{unreadable} services couldn't be read from the registry.")
         return apps
 
     def scan_scheduled_tasks(self) -> List[Application]:

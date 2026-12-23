@@ -85,6 +85,23 @@ class CliTests(unittest.TestCase):
             self.assertIn("Alpha", report["present"])
             self.assertIn("Gamma", report["missing"])
 
+    def test_compliance_accepts_a_service_by_its_short_name(self):
+        from unittest import mock
+        from applist.models import Application
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ref_path = Path(tmp) / "required.txt"
+            ref_path.write_text("fabsvc\n", encoding="utf-8")
+            scanner_mock = mock.MagicMock()
+            scanner_mock.scan_all.return_value = [
+                Application(name="Fabrikam Updater", app_type="Service", service_name="FabSvc")
+            ]
+            scanner_mock.scan_diagnostics = []
+            with mock.patch("applist.cli.ApplicationScanner", return_value=scanner_mock), redirect_stdout(StringIO()):
+                exit_code = run_cli(["--compliance", str(ref_path), "-o", str(Path(tmp) / "report.json")])
+
+        self.assertEqual(exit_code, 0)
+
     def test_winget_export_reports_rows_it_left_out(self):
         from unittest import mock
         from applist.models import Application

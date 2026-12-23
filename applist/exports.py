@@ -82,7 +82,7 @@ def redact_diagnostics(
 # Fields that hold what other people typed. AppList fills in the rest itself,
 # from fixed words such as "User" that can match an account name.
 _FREE_TEXT_FIELDS = (
-    "name", "publisher", "version", "winget_id", "chocolatey_id", "upgrade_available",
+    "name", "publisher", "version", "winget_id", "chocolatey_id", "service_name", "upgrade_available",
     "install_location", "executable_path",
 )
 
@@ -172,6 +172,8 @@ def write_txt_export(
                 f.write(f"       Install Location: {app.install_location}\n")
             if app.executable_path:
                 f.write(f"       Executable:       {app.executable_path}\n")
+            if app.service_name:
+                f.write(f"       Service Name:     {app.service_name}\n")
             if app.uninstall_registry_key:
                 f.write(f"       Registry Key:     {app.uninstall_registry_key}\n")
             if app.uninstall_command:
@@ -225,6 +227,7 @@ def write_csv_export(apps: List[Application], filepath: str, *, redacted: bool =
             "Consistency",
             "Measured Size",
             "Bloatware",
+            "Service Name",
             "Startup Impact",
         ])
         for app in apps:
@@ -770,6 +773,13 @@ def _pair_updates(
     def by_code(record, *fields):
         return text(record, "upgrade_code", *fields) if record.get("upgrade_code") else None
 
+    def by_service(record):
+        # AppList 1.9 listed the copy a service gets for each sign-in, such as "CDPUserSvc_1f3a9".
+        if record.get("app_type") != "Service":
+            return None
+        name = str(record.get("service_name") or record.get("winget_id") or "")
+        return (re.sub(r"_[0-9a-f]+$", "", name.casefold()),) if name else None
+
     def by_name(record):
         # Tasks and services have no version, and two of them can share a name.
         return text(record, "name", "publisher", "source", "architecture") if record.get("version") else None
@@ -779,6 +789,7 @@ def _pair_updates(
         ("upgrade code", lambda record: by_code(record, "source")),
         # A 32-bit program can become a 64-bit one in an update.
         ("upgrade code", by_code),
+        ("service name", by_service),
         ("name and publisher", by_name),
     ):
         old_counts, new_counts = (Counter(map(key_of, records)) for records in (old_records, new_records))

@@ -38,6 +38,13 @@ REGISTRY_PATHS = [
 ]
 
 # Every scan source in the order it runs: command-line name -> name people see.
+SERVICES_PATH = r"SYSTEM\CurrentControlSet\Services"
+# Bits of a service's Type value.
+SERVICE_PROGRAM = 0x30
+SERVICE_PER_USER = 0x40
+SERVICE_PER_SIGN_IN_COPY = 0x80
+SERVICE_START_MODES = {"0": "Boot", "1": "System", "2": "Auto", "3": "Manual", "4": "Disabled"}
+
 SCAN_SOURCES = {
     "registry": "Windows Registry",
     "store": "Microsoft Store",
