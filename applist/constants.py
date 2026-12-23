@@ -93,6 +93,7 @@ SCAN_SCOPES = {
     "sizes": _BOTH,
 }
 READ_FULLY = "Read without problems"
+TASK_STATES = ("Unknown", "Disabled", "Queued", "Ready", "Running")
 # What Windows only answers for an administrator.
 ADMIN_ONLY_SOURCES = {"provisioned"}
 

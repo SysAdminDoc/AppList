@@ -43,6 +43,7 @@ from .constants import (
     SERVICE_PER_USER,
     SERVICE_PROGRAM,
     SERVICE_START_MODES,
+    TASK_STATES,
     SERVICES_PATH,
     STARTUP_HIGH_IMPACT,
 )
@@ -843,6 +844,9 @@ class ApplicationScanner:
                 # Skip Microsoft's own maintenance tasks — noise for debloat work.
                 if task_path.startswith("\\Microsoft\\Windows\\"):
                     continue
+                state = task.get("State")
+                if state in range(len(TASK_STATES)):
+                    state = TASK_STATES[state]
                 apps.append(Application(
                     name=task_name,
                     publisher=str(task.get("Author") or "").strip(),
@@ -852,7 +856,7 @@ class ApplicationScanner:
                     ),
                     source="Scheduled Task",
                     app_type="Scheduled Task",
-                    consistency_status=str(task.get("State") or "").strip(),
+                    consistency_status=str(state or "").strip(),
                 ))
         except (FileNotFoundError, subprocess.TimeoutExpired, subprocess.SubprocessError,
                 json.JSONDecodeError, OSError) as e:

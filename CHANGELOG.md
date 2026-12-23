@@ -37,6 +37,7 @@ All notable changes to AppList will be documented in this file.
 
 ### Fixed
 - A normal scan lists the Windows features you have turned on. Before, that took administrator rights and the list was empty without them.
+- Scheduled tasks say "Ready", "Running" or "Queued" where they used to show a number.
 - Drivers show their version and their date in separate columns, with the date as year, month and day. When Windows still has older packages of a driver, you get the newest one, not whichever came first. This works on PCs that aren't in English too.
 - Drivers, services and scheduled tasks from Dell, HP and others are no longer marked as OEM bloatware. Only programs and Store apps can be.
 - `unmatched-skipped.md` no longer says every app can be restored when part of the scan failed.

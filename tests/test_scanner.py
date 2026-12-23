@@ -1278,6 +1278,16 @@ class ScannerTests(unittest.TestCase):
         self.assertEqual(apps[0].name, "FabrikamUpdate")
         self.assertIn("Disable-ScheduledTask", apps[0].uninstall_command)
 
+    def test_task_states_are_words(self):
+        for state, word in (
+            (0, "Unknown"), (1, "Disabled"), (2, "Queued"), (3, "Ready"), (4, "Running"),
+            ("Ready", "Ready"), (5, "5"), (None, ""),
+        ):
+            scanner = ApplicationScanner()
+            payload = json.dumps([{"TaskName": "Update", "TaskPath": "\\", "State": state}])
+            with mock.patch.object(scanner, "_run_command", return_value=mock.Mock(returncode=0, stdout=payload)):
+                self.assertEqual(scanner.scan_scheduled_tasks()[0].consistency_status, word)
+
     def test_tasks_are_told_apart_by_their_full_path(self):
         paths = [("\\", "Update"), ("\\", "Up-date"), ("\\Vendor\\", "Update"), ("\\Vendor\\", "Report")]
         tasks = [{"TaskName": name, "TaskPath": folder, "State": "Ready", "Author": "Vendor"} for folder, name in paths]
