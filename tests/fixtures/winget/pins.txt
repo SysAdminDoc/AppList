@@ -1,0 +1,5 @@
+Name           Id             Version Source Pin type Pinned version
+--------------------------------------------------------------------
+Contoso Alpha  Contoso.Alpha  1.0.0   winget Pinning  
+Fabrikam Notes Fabrikam.Notes 10.0.1  winget Blocking 
+Tailspin IDE   Tailspin.IDE   7.1.2   winget Gating   7.1.*

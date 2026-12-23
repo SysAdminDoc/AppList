@@ -1,0 +1,15 @@
+Name                                                                                Id                         Version     Available Source
+--------------------------------------------------------------------------------------------------------------------------------------------
+Contoso Enterprise Diagnostics and Reporting Toolkit for Workstations (64-bit) 2026 Contoso.DiagnosticsToolkit 4.2.0       4.3.1     winget
+音楽プレーヤー                                                                      Fabrikam.MusicPlayer       1.0.9       1.1.0     winget
+Fabrikam  Notes                                                                     Fabrikam.Notes             10.0.1 beta 10.0.2    winget
+Café Planner                                                                        Contoso.CafePlanner        < 2.0       2.0.1-rc1 winget
+Northwind Store Client                                                              9NBLGGH00001               3.1.0.0     3.2.0.0   msstore
+5 upgrades available.
+
+The following packages have an upgrade available, but require explicit targeting for upgrade:
+Name         Id           Version Available Source
+--------------------------------------------------
+Tailspin IDE Tailspin.IDE 7.1.2   7.1.3     winget
+1 package(s) have version numbers that cannot be determined. Use --include-unknown to see all results.
+1 package(s) have pins that prevent upgrade. Use the 'winget pin' command to view and edit pins. Using the '--include-pinned' argument may show more results.

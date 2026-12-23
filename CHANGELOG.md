@@ -19,6 +19,10 @@ All notable changes to AppList will be documented in this file.
 - The PowerShell install script gets the newest version of each winget package. Add `--exact-versions` for the versions you had.
 
 ### Fixed
+- Updates show up again. AppList asked winget for a kind of output it doesn't have, so the Upgrade column stayed empty on every PC without the optional `Microsoft.WinGet.Client` module.
+- winget's lists read correctly in any Windows language, including names in Japanese or Chinese. A package ID that an older winget cut short is reported instead of used.
+- When winget fails, Diagnostics gives its own explanation and what to try next. It used to show a bare number such as 2316632066.
+- A blocking or gating winget pin says so. Every pin read "Pinned" before.
 - Store apps, services, scheduled tasks and Windows features keep names that aren't plain English. Letters such as é came out as a stray comma, and Japanese or Cyrillic names turned into question marks.
 - A program with the same name as a Windows tool, sitting in the folder you start AppList from, no longer runs during a scan. That covers PowerShell, winget, pip and the rest. Downloads folders are where this could have hurt.
 - Opening an install location never starts a program. Some apps record their .exe there instead of their folder.

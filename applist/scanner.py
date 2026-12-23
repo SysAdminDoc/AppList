@@ -14,8 +14,9 @@ import winreg
 from datetime import datetime, timedelta
 from pathlib import Path
 from time import monotonic
-from typing import Callable, Dict, List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
+from . import winget
 from .models import Application, ScanDiagnostic, ScanResult
 from .commands import ps_quote, system_path, winget_source
 from .constants import (
@@ -50,6 +51,7 @@ DIRECTORY_SIZE_MAX_SECONDS = 2.0
 COMMAND_STDOUT_LIMIT = 8 * 1024 * 1024
 COMMAND_STDERR_LIMIT = 64 * 1024
 COMMAND_POLL_SECONDS = 0.05
+_COLOR_CODES = re.compile(r"\x1b\[[0-9;]*m")  # PowerShell 7 colors its errors
 
 
 # Windows' own tools only ever start from System32.
@@ -137,6 +139,7 @@ class ApplicationScanner:
         self.seen_apps: set = set()
         self._cancelled = False
         self._active_diagnostic: Optional[ScanDiagnostic] = None
+        self._known_winget_version: Optional[Tuple[int, ...]] = None
         self._scan_stage_total = len(self.SCAN_STAGES)
         self._scan_stage_index = 0
 
@@ -186,8 +189,12 @@ class ApplicationScanner:
         timeout: float,
         label: str = "",
         check: bool = False,
+        warn: bool = True,
     ) -> subprocess.CompletedProcess:
-        """Run one bounded, cancellable Windows command without a shell."""
+        """Run one bounded, cancellable Windows command without a shell.
+
+        Pass warn=False when the caller explains a failed exit code itself.
+        """
         if self._cancelled:
             raise ScanCommandCancelled("Scan cancelled before command start")
         if not command:
@@ -278,10 +285,11 @@ class ApplicationScanner:
             self._decode_command_output(bytes(stderr_buffer)),
         )
         if result.returncode != 0:
-            detail = (result.stderr or "").strip() or "no stderr output"
-            self._log_warning(
-                f"{label or arguments[0]} exited with code {result.returncode}: {detail}"
-            )
+            detail = _COLOR_CODES.sub("", result.stderr or "").strip() or "no stderr output"
+            if warn:
+                self._log_warning(
+                    f"{label or arguments[0]} exited with code {result.returncode}: {detail}"
+                )
             if check:
                 raise subprocess.CalledProcessError(
                     result.returncode,
@@ -291,13 +299,21 @@ class ApplicationScanner:
                 )
         return result
 
-    def _run_powershell(self, script: str, *, timeout: float, label: str) -> subprocess.CompletedProcess:
+    def _run_powershell(
+        self,
+        script: str,
+        *,
+        timeout: float,
+        label: str,
+        program: str = "powershell",
+        options: Sequence[str] = (),
+    ) -> subprocess.CompletedProcess:
         """Run a PowerShell script and read its output as UTF-8."""
         # Windows PowerShell otherwise writes in the console's old code page,
         # which turns every letter that page doesn't have into a question mark.
         utf8 = "[Console]::OutputEncoding = New-Object Text.UTF8Encoding $false; "
         return self._run_command(
-            ["powershell", "-NoProfile", "-Command", utf8 + script], timeout=timeout, label=label
+            [program, "-NoProfile", *options, "-Command", utf8 + script], timeout=timeout, label=label
         )
 
     def _next_stage(self, label: str) -> str:
@@ -1731,120 +1747,110 @@ class ApplicationScanner:
 
         return apps
 
+    def _winget_version(self) -> Tuple[int, ...]:
+        if self._known_winget_version is None:
+            result = self._run_command(["winget", "--version"], timeout=30, label="winget --version")
+            self._known_winget_version = winget.read_version(result.stdout or "")
+        return self._known_winget_version
+
+    def _run_winget(self, *arguments: str, timeout: float = 90) -> Optional[str]:
+        """Return what a winget command printed, or None after warning that it failed."""
+        command = " ".join(("winget", *arguments))
+        try:
+            # Older versions refuse an option they don't know.
+            english = ["--output-locale", "en-US"] if self._winget_version() >= (1, 30) else []
+            result = self._run_command(
+                ["winget", *arguments, *english, "--accept-source-agreements", "--disable-interactivity"],
+                timeout=timeout,
+                warn=False,
+            )
+        except FileNotFoundError:
+            self._log_warning(
+                "winget isn't on this PC, so programs have no package IDs or update information. "
+                "Install App Installer from the Microsoft Store, then scan again."
+            )
+            return None
+        except ScanCommandCancelled:
+            return None
+        except subprocess.TimeoutExpired as e:
+            self._log_warning(
+                f'"{command}" took longer than {e.timeout:.0f} seconds. '
+                "Run it in a terminal to see what it's waiting for, then scan again."
+            )
+            return None
+        except (subprocess.SubprocessError, OSError) as e:
+            self._log_warning(f'"{command}" didn\'t run: {e}')
+            return None
+
+        output = result.stdout or ""
+        if result.returncode == winget.NOTHING_FOUND:
+            return ""
+        if result.returncode != 0:
+            # winget explains itself on its last line.
+            said = next((line.strip() for line in reversed(output.splitlines()) if line.strip()), "")
+            self._log_warning(
+                f'"{command}" failed with error 0x{result.returncode & 0xFFFFFFFF:08X}'
+                + (f" ({said[:200]})" if said else "")
+                + ". Run it in a terminal to see what's wrong, then scan again."
+            )
+            return None
+        return output
+
+    def _warn_unreadable(self, command: str):
+        self._log_warning(
+            f'AppList couldn\'t read what "{command}" printed. '
+            "Update App Installer from the Microsoft Store, then scan again."
+        )
+
     def _build_winget_map(self) -> Dict[str, str]:
         """Build a normalized-name -> winget-package-ID map via winget list."""
-        winget_map: Dict[str, str] = {}
-        try:
-            # Try JSON output (winget 1.6+)
-            result = self._run_command(
-                ["winget", "list", "--accept-source-agreements",
-                 "--disable-interactivity", "--output", "json"],
-                timeout=90,
-                label="winget structured list",
-            )
-            packages: List[Dict[str, str]] = []
-            output = result.stdout or ""
-            if result.returncode == 0 and output.strip():
-                packages = self._parse_winget_json_packages(output)
-
-            # Fall back to tabular text parsing
-            if not packages:
-                result = self._run_command(
-                    ["winget", "list", "--accept-source-agreements",
-                     "--disable-interactivity"],
-                    timeout=90,
-                    label="winget text list",
-                )
-                output = result.stdout or ""
-                if result.returncode == 0:
-                    packages = self._parse_winget_table(output)
-                    if not packages and output.strip():
-                        self._log_warning(
-                            "winget text output could not be parsed; structured output is required for this locale."
-                        )
-
-            for pkg in packages:
-                name = self._winget_package_field(pkg, "Name")
-                winget_id = self._winget_package_field(pkg, "Id")
-                if name and winget_id:
-                    winget_map[self._normalize_name(name)] = winget_id
-
-        except (FileNotFoundError, subprocess.TimeoutExpired, subprocess.SubprocessError, OSError) as e:
-            self._log_warning(f"winget list cross-reference failed: {e}")
-
-        return winget_map
-
-    def _winget_package_field(self, pkg: Dict[str, object], field: str) -> str:
-        aliases = {
-            "Name": ("Name", "PackageName", "Package", "DisplayName"),
-            "Id": ("Id", "PackageIdentifier", "PackageId", "Identifier"),
-            "Version": ("Version", "InstalledVersion", "PackageVersion"),
+        output = self._run_winget("list") or ""
+        packages = self._parse_winget_table(output)
+        if output.strip() and not packages:
+            self._warn_unreadable("winget list")
+        return {
+            self._normalize_name(package["Name"]): package["Id"]
+            for package in packages
+            if package["Name"]
         }
-        for key in aliases.get(field, (field,)):
-            value = pkg.get(key)
-            if value is not None:
-                return str(value).strip()
-        return ""
-
-    def _parse_winget_json_packages(self, output: str) -> List[Dict[str, object]]:
-        """Normalize known winget JSON shapes into package dictionaries."""
-        try:
-            data = json.loads(output)
-        except json.JSONDecodeError:
-            return []
-
-        packages: List[Dict[str, object]] = []
-
-        def visit(node):
-            if isinstance(node, list):
-                for item in node:
-                    visit(item)
-                return
-            if not isinstance(node, dict):
-                return
-
-            has_name = any(key in node for key in ("Name", "PackageName", "DisplayName"))
-            has_id = any(key in node for key in ("Id", "PackageIdentifier", "PackageId", "Identifier"))
-            if has_name and has_id:
-                packages.append(node)
-                return
-
-            for key in ("Packages", "Data", "Items", "Sources", "Results", "Upgradeable"):
-                if key in node:
-                    visit(node[key])
-
-        visit(data)
-        return packages
 
     def _run_winget_client_packages(self) -> Optional[List[Dict[str, object]]]:
-        """Read structured package data from Microsoft.WinGet.Client on PowerShell 7+."""
-        command = (
+        """Read packages from the Microsoft.WinGet.Client module when it's installed.
+
+        PowerShell 7 and Windows PowerShell each have their own modules folder.
+        """
+        script = (
             "$ErrorActionPreference = 'Stop'; "
-            "if ($PSVersionTable.PSVersion.Major -lt 7) { throw 'PowerShell 7 required'; } "
-            "Import-Module Microsoft.WinGet.Client -ErrorAction Stop; "
+            "if (-not (Get-Module -ListAvailable -Name Microsoft.WinGet.Client)) { exit 0 }; "
+            "Import-Module Microsoft.WinGet.Client; "
             "Get-WinGetPackage | Select-Object Name,Id,Source,InstalledVersion,IsUpdateAvailable,"
             "@{Name='AvailableVersion';Expression={ $versions = @($_.AvailableVersions); "
             "if ($versions.Count -gt 0) { [string]$versions[0] } else { '' } }} | "
             "ConvertTo-Json -Depth 4"
         )
-        try:
-            result = self._run_command(
-                ["pwsh", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", command],
-                timeout=120,
-                label="Microsoft.WinGet.Client",
-            )
-            output = result.stdout or ""
-            if result.returncode != 0 or not output.strip():
-                return None
-
-            packages = json.loads(output)
+        for program in ("pwsh", "powershell"):
+            try:
+                result = self._run_powershell(
+                    script,
+                    timeout=120,
+                    label="Microsoft.WinGet.Client",
+                    program=program,
+                    options=("-ExecutionPolicy", "Bypass"),
+                )
+                output = result.stdout or ""
+                if result.returncode != 0 or not output.strip():
+                    continue
+                packages = json.loads(output)
+            except FileNotFoundError:
+                continue
+            except (subprocess.SubprocessError, json.JSONDecodeError, OSError) as e:
+                self._log_warning(f"Microsoft.WinGet.Client didn't work, so winget.exe is used instead: {e}")
+                continue
             if isinstance(packages, dict):
-                return [packages]
-            return packages if isinstance(packages, list) else None
-        except (FileNotFoundError, subprocess.TimeoutExpired, subprocess.SubprocessError,
-                json.JSONDecodeError, OSError) as e:
-            self._log_warning(f"Microsoft.WinGet.Client structured scan unavailable: {e}")
-            return None
+                packages = [packages]
+            if isinstance(packages, list) and packages:
+                return packages
+        return None
 
     def _build_winget_client_maps_from_packages(
         self, packages: List[Dict[str, object]]
@@ -1868,175 +1874,32 @@ class ApplicationScanner:
 
         return winget_map, upgrade_map
 
-    def _build_winget_client_maps(self) -> Optional[Tuple[Dict[str, str], Dict[str, str]]]:
-        packages = self._run_winget_client_packages()
-        if packages is None:
-            return None
-        return self._build_winget_client_maps_from_packages(packages)
-
     def _parse_winget_table(self, output: str) -> List[Dict[str, str]]:
-        """Parse winget column-aligned text output into a list of dicts."""
-        packages: List[Dict[str, str]] = []
-        lines = output.splitlines()
-
-        header_idx = -1
-        for i, line in enumerate(lines):
-            if "Name" in line and "Id" in line and "Version" in line:
-                header_idx = i
-                break
-        if header_idx < 0:
-            return self._parse_winget_table_by_package_id(output)
-
-        header = lines[header_idx]
-        name_pos = header.find("Name")
-        id_pos = header.find("Id")
-        ver_pos = header.find("Version")
-        if name_pos < 0 or id_pos < 0:
-            return self._parse_winget_table_by_package_id(output)
-
-        for line in lines[header_idx + 2:]:
-            if not line.strip():
-                continue
-            try:
-                name = line[name_pos:id_pos].strip() if id_pos > name_pos else ""
-                winget_id = (
-                    line[id_pos:ver_pos].strip()
-                    if ver_pos > id_pos
-                    else line[id_pos:].strip()
-                )
-                version = (
-                    line[ver_pos:].split()[0]
-                    if ver_pos > 0 and len(line) > ver_pos
-                    else ""
-                )
-                if name or winget_id:
-                    packages.append({"Name": name, "Id": winget_id, "Version": version})
-            except (IndexError, ValueError):
-                continue
-
-        if packages:
-            return packages
-
-        return self._parse_winget_table_by_package_id(output)
-
-    def _parse_winget_table_by_package_id(self, output: str) -> List[Dict[str, str]]:
-        """Parse localized winget table rows by locating package identifiers."""
-        packages: List[Dict[str, str]] = []
-        package_id_pattern = re.compile(
-            r"(?<!\\)\b[A-Za-z0-9][A-Za-z0-9_.+-]*(?:\.[A-Za-z0-9][A-Za-z0-9_.+-]*)+\b"
-        )
-
-        for line in output.splitlines():
-            stripped = line.strip()
-            if not stripped or set(stripped) <= {"-", " "}:
-                continue
-            match = package_id_pattern.search(line)
-            if not match:
-                continue
-
-            name = line[:match.start()].strip()
-            package_id = match.group(0).strip()
-            rest = line[match.end():].strip()
-            version = rest.split()[0] if rest else ""
-
-            if not name or name.lower() in {"name", "nom", "nombre", "名称", "名前"}:
-                continue
-            packages.append({"Name": name, "Id": package_id, "Version": version})
-
-        return packages
+        """Parse winget's column-aligned text, warning about IDs it cut short."""
+        found = winget.read_packages(output)
+        if found.cut_off:
+            self._log_warning(
+                f"winget cut {found.cut_off} package IDs short, so those programs have no winget ID here. "
+                "Update App Installer from the Microsoft Store, then scan again."
+            )
+        return found.packages
 
     def _build_upgrade_map(self) -> Dict[str, str]:
-        """Build a winget_id -> new_version map via winget upgrade."""
-        upgrade_map: Dict[str, str] = {}
-        try:
-            result = self._run_command(
-                ["winget", "upgrade", "--accept-source-agreements",
-                 "--disable-interactivity", "--output", "json"],
-                timeout=60,
-                label="winget upgrade list",
-            )
-            output = result.stdout or ""
-            if result.returncode == 0 and output.strip():
-                try:
-                    data = json.loads(output)
-                    upgradeable = data.get("Upgradeable", [])
-                    for pkg in upgradeable:
-                        pkg_id = str(pkg.get("Id", "")).strip()
-                        new_ver = str(pkg.get("AvailableVersion", "")).strip()
-                        if pkg_id and new_ver:
-                            upgrade_map[pkg_id] = new_ver
-                except json.JSONDecodeError:
-                    pass
-        except (FileNotFoundError, subprocess.TimeoutExpired, subprocess.SubprocessError, OSError) as e:
-            self._log_warning(f"winget upgrade cross-reference failed: {e}")
-        return upgrade_map
+        """Build a winget_id -> new_version map from the packages winget would upgrade."""
+        output = self._run_winget("list", "--upgrade-available") or ""
+        found = winget.read_packages(output)
+        # Nothing to update is normal. A table without one readable row isn't.
+        if found.has_table and not found.packages:
+            self._warn_unreadable("winget list --upgrade-available")
+        return {
+            package["Id"]: package["Available"]
+            for package in found.packages
+            if package.get("Available")
+        }
 
     def _build_pin_map(self) -> Dict[str, str]:
         """Build a winget_id -> pin description map via winget pin list."""
-        pin_map: Dict[str, str] = {}
-        try:
-            result = self._run_command(
-                ["winget", "pin", "list", "--accept-source-agreements",
-                 "--disable-interactivity"],
-                timeout=30,
-                label="winget pin list",
-            )
-            if result.returncode != 0:
-                return pin_map
-
-            lines = (result.stdout or "").splitlines()
-            header_idx = -1
-            for i, line in enumerate(lines):
-                if "Id" in line and ("Version" in line or "Pin" in line):
-                    header_idx = i
-                    break
-            if header_idx < 0:
-                return pin_map
-
-            header = lines[header_idx]
-            id_pos = header.find("Id")
-            ver_pos = header.find("Version")
-            pin_type_pos = -1
-            for label in ("Pin Type", "PinType", "Gating", "Pinned"):
-                pin_type_pos = header.find(label)
-                if pin_type_pos >= 0:
-                    break
-
-            if id_pos < 0:
-                return pin_map
-
-            for line in lines[header_idx + 2:]:
-                if not line.strip():
-                    continue
-                try:
-                    pkg_id = ""
-                    pin_type = ""
-
-                    if ver_pos > id_pos:
-                        pkg_id = line[id_pos:ver_pos].strip()
-                    else:
-                        pkg_id = line[id_pos:].split()[0] if len(line) > id_pos else ""
-
-                    if pin_type_pos >= 0 and len(line) > pin_type_pos:
-                        pin_type = line[pin_type_pos:].strip()
-
-                    if not pin_type:
-                        # Derive from available version field
-                        if ver_pos > 0 and len(line) > ver_pos:
-                            ver_field = line[ver_pos:pin_type_pos].strip() if pin_type_pos > ver_pos else line[ver_pos:].strip()
-                            if "*" in ver_field:
-                                pin_type = f"Gating {ver_field}"
-                            else:
-                                pin_type = "Pinned"
-
-                    if pkg_id:
-                        pin_map[pkg_id] = pin_type or "Pinned"
-                except (IndexError, ValueError):
-                    continue
-
-        except (FileNotFoundError, subprocess.TimeoutExpired, subprocess.SubprocessError, OSError) as e:
-            self._log_warning(f"winget pin list failed: {e}")
-        return pin_map
+        return winget.read_pins(self._run_winget("pin", "list", timeout=30) or "")
 
     def scan(self, *args, **kwargs) -> ScanResult:
         """Run scan_all, keeping what it found even when it's cancelled or fails."""
@@ -2125,7 +1988,8 @@ class ApplicationScanner:
                 winget_map, upgrade_map = self._build_winget_client_maps_from_packages(raw_packages)
             else:
                 winget_map = self._build_winget_map()
-                upgrade_map = self._build_upgrade_map()
+                # Without package IDs there's nothing to attach an update to.
+                upgrade_map = self._build_upgrade_map() if winget_map else {}
                 raw_packages = []
 
             if winget_map:
@@ -2141,7 +2005,7 @@ class ApplicationScanner:
                         app.upgrade_available = f"Update Available ({upgrade_map[app.winget_id]})"
 
             # Check for pinned packages
-            pin_map = self._build_pin_map()
+            pin_map = self._build_pin_map() if winget_map else {}
             if pin_map:
                 for app in self.applications:
                     if app.winget_id and app.winget_id in pin_map:

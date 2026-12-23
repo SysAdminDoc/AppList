@@ -1,0 +1,3 @@
+Name          Id            Source Pin type
+-------------------------------------------
+Contoso Alpha Contoso.Alpha winget Blocking

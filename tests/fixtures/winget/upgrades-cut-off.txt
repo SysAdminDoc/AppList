@@ -1,0 +1,5 @@
+   -    \    |                     Name                                           Id                                              Version Available Source
+-----------------------------------------------------------------------------------------------------------------------
+Contoso Enterprise Diagnostics and Reporting … Contoso.DiagnosticsToolkit.Workstation.Preview… 4.2.0   4.3.1     winget
+Contoso Alpha                                  Contoso.Alpha                                   1.0.0   1.0.1     winget
+2 upgrades available.

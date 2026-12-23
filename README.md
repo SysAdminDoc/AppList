@@ -224,7 +224,7 @@ Many programs record their own uninstall command. Another program could have cha
 - Filters system components, Windows updates, framework packages, and duplicate entries
 - Parses UserAssist, Prefetch, and AppCompatCache activity on a best-effort basis for last-used timestamps
 - Caches executable SHA-256 hashes in `%APPDATA%\AppList\wingetlist-sha-cache.json`
-- Uses `Microsoft.WinGet.Client` on PowerShell 7+ for structured winget package data, with JSON and locale-aware `winget.exe` fallback
+- Asks the `Microsoft.WinGet.Client` module for packages and updates when PowerShell 7 or Windows PowerShell has it. Everyone else gets them from `winget list`, whatever language Windows is set to
 - JSON, TXT, Markdown, CSV, and HTML exports include package-manager consistency status
 - JSON, TXT, Markdown, and HTML exports include scan diagnostics when an inventory source is skipped or degraded
 - Restore bundle export packages reinstall artifacts and unmatched/manual review notes together

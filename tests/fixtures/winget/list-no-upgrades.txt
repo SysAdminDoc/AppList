@@ -1,0 +1,6 @@
+Name                   Id                                              Version Source
+--------------------------------------------------------------------------------------
+Contoso Alpha          Contoso.Alpha                                   1.0.0   winget
+Northwind Store Client 9NBLGGH00001                                    3.1.0.0 msstore
+Fabrikam Local Tool    ARP\Machine\X64\Fabrikam Local Tool             2.5     
+Fabrikam.Photos        MSIX\Fabrikam.Photos_1.2.3.0_x64__abcdefghjkmnp 1.2.3.0 
