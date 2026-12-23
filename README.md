@@ -79,7 +79,7 @@ A Windows application inventory tool for scanning, cataloging, comparing, and ex
 - PowerShell install script using winget, pip, Chocolatey and Scoop
 - PowerShell removal script that uninstalls programs and disables services and scheduled tasks
 - Privacy-safe redacted exports via `--redact` flag
-- Intune-style compliance report via `--compliance` flag
+- Compliance report with `--compliance`, which checks a list of required apps and shows every install it finds
 
 ### Diff / Compare
 - Compare two AppList JSON snapshots and report Added, Removed, and VersionChanged entries

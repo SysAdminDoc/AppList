@@ -326,9 +326,11 @@ def removal_action(app: Application, blocked: bool = False) -> Optional[ScriptAc
     )
     # A name alone could remove some other program.
     winget_id = "" if app.winget_match else _winget_id_literal(app)
-    if winget_id:
+    version = _version_argument(app.winget_version)
+    # winget won't choose between several installs of one package.
+    if winget_id and (version or not app.winget_version):
         return ScriptAction(
-            f"winget uninstall --id {winget_id} --exact --silent --accept-source-agreements",
+            f"winget uninstall --id {winget_id}{version} --exact --silent --accept-source-agreements",
             package_manager=True,
             per_user=per_user,
         )
@@ -337,6 +339,8 @@ def removal_action(app: Application, blocked: bool = False) -> Optional[ScriptAc
         return ScriptAction(f"Invoke-MsiUninstall {ps_quote(product_code)}", per_user=per_user)
     if recorded:
         return _review(app, "check the program's own uninstall command, then run it yourself", recorded)
+    if winget_id:
+        return _review(app, f"{app.winget_id} is installed more than once, and winget can't tell which is which")
     return None
 
 

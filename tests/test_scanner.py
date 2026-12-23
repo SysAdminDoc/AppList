@@ -207,6 +207,65 @@ class ScannerTests(unittest.TestCase):
         self.assertEqual(apps[0].install_date, "2026-06-27")
         self.assertEqual(apps[0].estimated_size, "2.0 MB")
 
+    def scan_uninstall_keys(self, **programs):
+        """Scan made-up uninstall keys, given as {source: {key name: values}}."""
+        base = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"
+        paths = {"HKLM64": base, "HKLM32": base.replace("\\", r"\WOW6432Node\\"[:-1], 1), "HKCU": base + "User"}
+        fake_winreg = FakeWinreg({paths[source]: keys for source, keys in programs.items()})
+        hives = {"HKCU": fake_winreg.HKEY_CURRENT_USER}
+        with mock.patch.object(scanner_module, "winreg", fake_winreg), mock.patch.object(
+            scanner_module, "REGISTRY_PATHS",
+            [(hives.get(source, fake_winreg.HKEY_LOCAL_MACHINE), paths[source], source) for source in programs],
+        ):
+            return ApplicationScanner().scan_registry()
+
+    def test_installs_that_share_a_name_keep_their_own_rows(self):
+        def tool(version="1.0", command="msiexec /x {A}", **values):
+            return {"DisplayName": "Contoso Tool", "DisplayVersion": version, "UninstallString": command, **values}
+
+        cases = {
+            "two versions": {"HKLM64": {"Tool 1": tool(), "Tool 2": tool("2.0")}},
+            "for everyone and for one person": {"HKLM64": {"Tool": tool()}, "HKCU": {"Tool": tool()}},
+            "32-bit and 64-bit": {
+                "HKLM64": {"Tool": tool(command=r"C:\Program Files\Tool\u.exe")},
+                "HKLM32": {"Tool": tool(command=r"C:\Program Files (x86)\Tool\u.exe")},
+            },
+            "two folders": {"HKLM64": {
+                "Tool": tool(InstallLocation=r"C:\One"), "Tool_1": tool(InstallLocation=r"C:\Two"),
+            }},
+        }
+        for label, programs in cases.items():
+            with self.subTest(label):
+                apps = self.scan_uninstall_keys(**programs)
+                self.assertEqual([app.name for app in apps], ["Contoso Tool"] * 2)
+                self.assertEqual(len({app.identity_key for app in apps}), 2)
+
+    def test_one_install_seen_twice_is_one_row(self):
+        whole = {
+            "DisplayName": "Contoso Tool", "DisplayVersion": "1.0",
+            "UninstallString": r"C:\Tool\u.exe", "InstallLocation": r"C:\Tool",
+        }
+        shouting = {**whole, "UninstallString": r"C:\TOOL\U.EXE", "Publisher": "Contoso"}
+        stub = {"DisplayName": "Contoso-Tool", "DisplayVersion": "1.0"}
+        cases = {
+            "both registry views": ({"HKLM64": {"Tool": whole}, "HKLM32": {"Tool": shouting}}, "HKLM64"),
+            "a stub first": ({"HKLM64": {"A stub": stub, "Tool": whole}}, "HKLM64"),
+            "a stub last": ({"HKLM64": {"Tool": whole}, "HKLM32": {"Z stub": stub}}, "HKLM64"),
+        }
+        for label, (programs, source) in cases.items():
+            with self.subTest(label):
+                apps = self.scan_uninstall_keys(**programs)
+                self.assertEqual([(app.install_location, app.source) for app in apps], [(r"C:\Tool", source)])
+
+    def test_updates_are_not_listed_as_programs(self):
+        apps = self.scan_uninstall_keys(HKLM64={
+            "Tool": {"DisplayName": "Contoso Tool"},
+            "KB1": {"DisplayName": "Contoso Tool update", "ParentKeyName": "Tool"},
+            "KB2": {"DisplayName": "Another update", "ParentDisplayName": "Contoso Tool"},
+        })
+
+        self.assertEqual([app.name for app in apps], ["Contoso Tool"])
+
     def test_store_scan_uses_subprocess_json_without_shell(self):
         payload = [
             {

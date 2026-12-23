@@ -82,7 +82,7 @@ def redact_diagnostics(
 # Fields that hold what other people typed. AppList fills in the rest itself,
 # from fixed words such as "User" that can match an account name.
 _FREE_TEXT_FIELDS = (
-    "name", "publisher", "version", "winget_id", "chocolatey_id", "service_name", "upgrade_available",
+    "name", "publisher", "version", "winget_id", "winget_version", "chocolatey_id", "service_name", "upgrade_available",
     "install_location", "executable_path",
 )
 

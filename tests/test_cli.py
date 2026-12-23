@@ -85,6 +85,30 @@ class CliTests(unittest.TestCase):
             self.assertIn("Alpha", report["present"])
             self.assertIn("Gamma", report["missing"])
 
+    def test_compliance_lists_every_install(self):
+        from unittest import mock
+        from applist.models import Application
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ref_path, report_path = Path(tmp) / "required.txt", Path(tmp) / "report.json"
+            ref_path.write_text("Contoso Tool\nGamma\n", encoding="utf-8")
+            scanner_mock = mock.MagicMock()
+            scanner_mock.scan_all.return_value = [
+                Application(name="Contoso Tool", version="1.0", source="HKLM64", architecture="64-bit"),
+                Application(name="Contoso tool", version="2.0", source="HKCU", architecture="User"),
+            ]
+            scanner_mock.scan_diagnostics = []
+            output = StringIO()
+            with mock.patch("applist.cli.ApplicationScanner", return_value=scanner_mock), redirect_stdout(output):
+                run_cli(["--compliance", str(ref_path), "-o", str(report_path)])
+            report = json.loads(report_path.read_text(encoding="utf-8"))
+
+        self.assertIn("+ Contoso Tool (1.0, 2.0)", output.getvalue())
+        self.assertEqual(report["installs"], {"Contoso Tool": [
+            {"name": "Contoso Tool", "version": "1.0", "source": "HKLM64", "architecture": "64-bit"},
+            {"name": "Contoso tool", "version": "2.0", "source": "HKCU", "architecture": "User"},
+        ]})
+
     def test_compliance_accepts_a_service_by_its_short_name(self):
         from unittest import mock
         from applist.models import Application

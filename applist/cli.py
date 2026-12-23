@@ -164,17 +164,15 @@ def run_cli(argv: List[str]) -> int:
             include_sources = None
         scanner = ApplicationScanner(status_callback=status)
         apps = scanner.scan_all(include_sources=include_sources, skip_network=args.skip_network, skip_hashing=args.skip_hashing, skip_last_used=args.skip_last_used)
-        installed_norms = set()
+        installed = {}
         for app in apps:
-            installed_norms.add(app.name.lower().strip())
-            for name in (app.winget_id, app.service_name):
-                if name:
-                    installed_norms.add(name.lower().strip())
+            for name in {value.lower().strip() for value in (app.name, app.winget_id, app.service_name)} - {""}:
+                installed.setdefault(name, []).append(app)
 
         missing = []
         present = []
         for req in required_names:
-            if req.lower().strip() in installed_norms:
+            if req.lower().strip() in installed:
                 present.append(req)
             else:
                 missing.append(req)
@@ -187,7 +185,8 @@ def run_cli(argv: List[str]) -> int:
         if present:
             print(f"\nPRESENT ({len(present)}):")
             for name in sorted(present):
-                print(f"  + {name}")
+                versions = ", ".join(app.version for app in installed[name.lower().strip()] if app.version)
+                print(f"  + {name}" + (f" ({versions})" if versions else ""))
 
         if args.output:
             out = Path(args.output).expanduser()
@@ -197,6 +196,13 @@ def run_cli(argv: List[str]) -> int:
                 "present": sorted(present),
                 "missing": sorted(missing),
                 "compliant": len(missing) == 0,
+                "installs": {
+                    name: [
+                        {field: getattr(app, field) for field in ("name", "version", "source", "architecture")}
+                        for app in installed[name.lower().strip()]
+                    ]
+                    for name in sorted(present)
+                },
             }
             with open(str(out), "w", encoding="utf-8") as f:
                 json.dump(report, f, indent=2, ensure_ascii=False)

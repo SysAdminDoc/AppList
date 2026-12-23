@@ -289,6 +289,65 @@ class WingetScanTests(unittest.TestCase):
             ("Contoso.Alpha", "name"), ("", ""), ("", ""), ("", ""), ("", ""),
         ])
 
+    def test_each_copy_of_a_package_is_removed_by_its_own_version(self):
+        """Without a version winget refuses to choose, or takes the newest one."""
+        def details(*copies):
+            return "\n".join(
+                f"({number}/{len(copies)}) {name} [{package}]\nVersion: {version}\n"
+                rf"Local Identifier: ARP\Machine\X64\{key}" + "\nOrigin Source: winget"
+                for number, (name, package, version, key) in enumerate(copies, 1)
+            )
+
+        product = "{11111111-2222-3333-4444-555555555555}"
+        rows = [
+            self.installed("Proxy", "HKLM64", "Proxy 1.2", version="1.2.0.0"),
+            self.installed("Proxy", "HKLM64", "Proxy 1.3", version="1.3.0.0"),
+            self.installed("Twin", "HKLM64", "Twin A"), self.installed("Twin", "HKLM64", product),
+            self.installed("Single", "HKLM64", "Single"),
+        ]
+        rows[3].uninstall_command = f"MsiExec.exe /X{product}"
+        copies = details(
+            ("Proxy", "Contoso.Proxy", "1.2", "Proxy 1.2"), ("Proxy", "Contoso.Proxy", "1.3", "Proxy 1.3"),
+            ("Twin", "Contoso.Twin", "1.0", "Twin A"), ("Twin", "Contoso.Twin", "1.0", product),
+            ("Single", "Contoso.Single", "1.0", "Single"),
+        )
+
+        self.scan({"--details": copies}, rows=rows)
+
+        self.assertEqual([row.winget_version for row in rows], ["1.2", "1.3", "?", "?", ""])
+        scripts = [removal_action(row).script.split(" --exact")[0] for row in rows]
+        self.assertEqual(scripts, [
+            "winget uninstall --id Contoso.Proxy --version '1.2'",
+            "winget uninstall --id Contoso.Proxy --version '1.3'",
+            "",  # its own uninstall command is there for a person to check
+            f"Invoke-MsiUninstall '{product}'",
+            "winget uninstall --id Contoso.Single",
+        ])
+        rows[2].uninstall_command = ""
+        rows[2].uninstall_registry_key = ""
+        self.assertIn("installed more than once", removal_action(rows[2]).note)
+
+        # An outage in the next scan doesn't take this away.
+        again = self.installed("Proxy", "HKLM64", "Proxy 1.2", version="1.2.0.0")
+        keep_known_winget_ids(ScanResult([again], [ScanDiagnostic("winget", "ok")]), ScanResult(rows, []))
+        self.assertEqual((again.winget_id, again.winget_version), ("Contoso.Proxy", "1.2"))
+
+    def test_an_older_winget_tells_copies_apart_by_version(self):
+        listing = "\n".join((
+            "Name  Id            Version Source",
+            "----------------------------------",
+            "Proxy Contoso.Proxy 1.2     winget",
+            "Proxy Contoso.Proxy 1.3     winget",
+        ))
+        rows = [self.installed("Proxy", "HKLM64", f"Proxy {version}", version) for version in ("1.3", "1.2", "1.1")]
+
+        self.scan({"list": listing}, version="v1.9.0", rows=rows)
+
+        self.assertEqual([(row.winget_id, row.winget_match, row.winget_version) for row in rows], [
+            ("Contoso.Proxy", "name", "1.3"), ("Contoso.Proxy", "name", "1.2"), ("", "", ""),
+        ])
+        self.assertEqual(len(self.scanner.applications), 3)
+
     def test_rows_that_are_not_programs_never_get_an_id(self):
         kinds = [
             ("Service", "Service"), ("Startup", "HKCU Run"), ("Scheduled Task", "Scheduled Task"),

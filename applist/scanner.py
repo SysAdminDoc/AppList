@@ -126,14 +126,14 @@ def keep_known_winget_ids(result: ScanResult, previous: Optional[ScanResult]) ->
         return 0
 
     known = {
-        app.identity_key: (app.winget_id, app.winget_match)
+        app.identity_key: (app.winget_id, app.winget_match, app.winget_version)
         for app in previous.applications
         if winget_source(app)
     }
     kept = 0
     for app in result.applications:
         if not app.winget_id and app.identity_key in known:
-            app.winget_id, app.winget_match = known[app.identity_key]
+            app.winget_id, app.winget_match, app.winget_version = known[app.identity_key]
             kept += 1
     # Programs that only winget lists have no row left to put an ID on.
     listed = {app.winget_id.casefold() for app in result.applications if winget_source(app)}
@@ -1406,22 +1406,15 @@ class ApplicationScanner:
 
     def scan_registry(self) -> List[Application]:
         """Scan Windows Registry for installed applications."""
-        apps = []
+        named: Dict[Tuple[str, bool], List[Application]] = {}
         upgrade_codes = self._read_upgrade_codes()
 
         for hive, path, source_name, subkey_name, subkey in self._uninstall_entries():
             self._update_progress(REGISTRY_PATHS.index((hive, path, source_name)) / len(REGISTRY_PATHS))
 
-            # Skip updates
-            if self._get_registry_value(subkey, "ParentDisplayName"):
+            # An update names the program it belongs to.
+            if any(self._get_registry_value(subkey, value) for value in ("ParentKeyName", "ParentDisplayName")):
                 continue
-
-            # Deduplicate
-            name = self._get_registry_value(subkey, "DisplayName")
-            norm_name = self._normalize_name(name)
-            if norm_name in self.seen_apps:
-                continue
-            self.seen_apps.add(norm_name)
 
             # Get size
             size_kb = 0
@@ -1431,8 +1424,8 @@ class ApplicationScanner:
                 pass
 
             arch = "64-bit" if "WOW6432Node" not in path else "32-bit"
-            apps.append(Application(
-                name=name,
+            app = Application(
+                name=self._get_registry_value(subkey, "DisplayName"),
                 publisher=self._get_registry_value(subkey, "Publisher"),
                 version=self._get_registry_value(subkey, "DisplayVersion"),
                 install_date=self._parse_install_date(self._get_registry_value(subkey, "InstallDate")),
@@ -1444,9 +1437,22 @@ class ApplicationScanner:
                 source=source_name,
                 architecture="User" if source_name == "HKCU" else arch,
                 app_type="Desktop",
-            ))
+            )
+            # The same version can be installed twice, for two people or as 32-bit and 64-bit.
+            # A second entry that adds nothing to the first is one program registered twice.
+            same_name = named.setdefault((self._normalize_name(app.name), source_name == "HKCU"), [])
+            if not any(self._adds_nothing(app, other) for other in same_name):
+                same_name[:] = [other for other in same_name if not self._adds_nothing(other, app)] + [app]
 
-        return apps
+        return [app for same_name in named.values() for app in same_name]
+
+    @staticmethod
+    def _adds_nothing(app: Application, other: Application) -> bool:
+        """Return True when an entry has no version, command or folder that the other one lacks."""
+        return all(
+            getattr(app, field).casefold() in {"", getattr(other, field).casefold()}
+            for field in ("version", "uninstall_command", "install_location")
+        )
 
     def _uninstall_entries(self):
         """Yield every program Windows lists, as (hive, path, source, key name, open key)."""
@@ -2023,6 +2029,8 @@ class ApplicationScanner:
             if id(package) in settled_packages or not name or len(named_ids.get(name, ())) != 1:
                 continue
             candidates = named_rows.get(name, [])
+            if len(candidates) > 1:
+                candidates = [app for app in candidates if app.version == package["Version"]]
             if len(candidates) == 1 and id(candidates[0]) not in settled_rows and winget_id_source(package["Id"]):
                 settled_rows.add(id(candidates[0]))
                 pairs.append((candidates[0], package, "name"))
@@ -2225,6 +2233,9 @@ class ApplicationScanner:
 
             def fill(app: Application, package: Dict[str, str]):
                 app.winget_id = package["Id"]
+                installed = [other["Version"] for other in packages if other["Id"] == package["Id"]]
+                if len(installed) > 1:
+                    app.winget_version = package["Version"] if installed.count(package["Version"]) == 1 else "?"
                 version = newer.get((package["Id"], package["Version"]))
                 app.upgrade_available = f"Update Available ({version})" if version else ""
                 app.pin_status = pins.get(package["Id"], app.pin_status)

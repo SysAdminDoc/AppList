@@ -14,6 +14,7 @@ All notable changes to AppList will be documented in this file.
 - `--validate-bundle` finds files that were changed, added or lost since the bundle was made, and restore files that don't match the inventory. It also refuses zips with links, duplicates, oversized files or names that could land outside the folder. Older bundles still pass, with a warning that they carry no checksums.
 
 ### Changed
+- `--compliance` shows the version of every install it finds, on screen and in the report.
 - A leftover folder takes its name, version and publisher from the program inside it, so `nodejs` reads "Node.js 24.22.3". The "[Folder]" prefix is gone, since the Type column already says it.
 - Comparison reports and scan diagnostics open in a panel in the window, where you can copy or save them.
 - A comparison says when either scan stopped early or a source failed on one side. Apps from that source look added or removed even if nothing changed.
@@ -38,7 +39,10 @@ All notable changes to AppList will be documented in this file.
 - `--diff` explains when a file isn't an AppList export.
 - Two programs with the same name no longer share one winget ID, which could have put the wrong one in an install or removal script. Services, scheduled tasks and other rows that aren't programs don't get IDs at all.
 - Microsoft Store apps get their winget IDs, so winget exports and restore bundles include them.
+- Two versions of a program each get a row, and so do two copies of one version when they're installed for different people or in different places. AppList used to keep the first one it found and drop the rest.
 - With two versions of a program installed, only the older one shows an update.
+- The removal script says which version to remove when winget has several installs of one package. winget stops when it has to choose. If the versions can't tell them apart, the script leaves that program for you to check.
+- Program updates that name their parent only by its registry key no longer show up as programs.
 - Updates show up again. AppList asked winget for a kind of output it doesn't have, so the Upgrade column stayed empty on every PC without the optional `Microsoft.WinGet.Client` module.
 - winget's lists read correctly in any Windows language, including names in Japanese, Chinese, Thai or Persian and names with emoji. A package ID that an older winget cut short is reported instead of used.
 - When winget fails, Diagnostics gives its own explanation and what to try next. It used to show a bare number such as 2316632066.

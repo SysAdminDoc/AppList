@@ -142,6 +142,7 @@ class Application:
     app_type: str = "Desktop"
     winget_id: str = ""
     winget_match: str = ""  # "name" when only the display name ties winget_id to this row
+    winget_version: str = ""  # picks this install when winget_id covers several, or "?" when nothing does
     chocolatey_id: str = ""  # the Chocolatey package that installed this program
     service_name: str = ""  # what Windows calls a service, behind its display name
     upgrade_available: str = ""  # "Update Available" if newer version exists in winget, else ""
