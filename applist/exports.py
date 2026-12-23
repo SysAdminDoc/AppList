@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from . import APP_NAME, APP_VERSION, JSON_SCHEMA_VERSION
+from .commands import winget_source
 from .models import Application, ScanDiagnostic, application_identity
 
 
@@ -337,41 +338,75 @@ def write_json_export(
         json.dump(export_data, f, indent=2, ensure_ascii=False)
 
 
-def write_winget_export(apps: List[Application], filepath: str, *, redacted: bool = False) -> int:
-    """Write matched apps as winget import-compatible JSON and return count."""
+_WINGET_SOURCE_DETAILS = {
+    "winget": {
+        "Argument": "https://cdn.winget.microsoft.com/cache",
+        "Identifier": "Microsoft.Winget.Source_8wekyb3d8bbwe",
+        "Name": "winget",
+        "Type": "Microsoft.PreIndexed.Package",
+    },
+    "msstore": {
+        "Argument": "https://storeedgefd.dsx.mp.microsoft.com/v9.0",
+        "Identifier": "StoreEdgeFD",
+        "Name": "msstore",
+        "Type": "Microsoft.Rest",
+    },
+}
+# winget stops the whole import at the first package it can't find without this.
+WINGET_IMPORT_OPTIONS = "--ignore-unavailable --accept-package-agreements --accept-source-agreements"
+_WINGET_VERSION = re.compile(r"[A-Za-z0-9][A-Za-z0-9 .+_~()-]*")
+_WINGET_DATE = re.compile(
+    r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})", re.IGNORECASE
+)
+
+
+def count_without_winget_package(apps: List[Application]) -> int:
+    """Return how many rows a winget import file leaves out."""
+    return sum(1 for app in apps if not winget_source(app))
+
+
+def write_winget_export(
+    apps: List[Application],
+    filepath: str,
+    *,
+    redacted: bool = False,
+    exact_versions: bool = False,
+) -> int:
+    """Write matched apps as a winget import file and return the package count.
+
+    winget installs the newest version of each package unless exact_versions
+    asks for the recorded one.
+    """
     apps = _prepare_export_apps(apps, redacted)
-    winget_apps = [a for a in apps if a.winget_id]
-    if not winget_apps:
+    matched: Dict[str, List[Application]] = {}
+    for app in apps:
+        if winget_source(app):
+            matched.setdefault(app.winget_id.casefold(), []).append(app)
+    if not matched:
         raise ValueError("No applications with winget IDs are available to export.")
 
-    packages_list = [
-        {
-            "PackageIdentifier": a.winget_id,
-            "PackageVersion": a.version,
-            "PackageName": a.name,
-            "PackageSource": "winget",
-        }
-        for a in winget_apps
-    ]
+    packages: Dict[str, List[Dict[str, str]]] = {}
+    for rows in matched.values():
+        package = {"PackageIdentifier": rows[0].winget_id}
+        recorded = {row.version for row in rows}
+        # Rows that disagree can't say which version to ask for.
+        if exact_versions and len(recorded) == 1 and _WINGET_VERSION.fullmatch(rows[0].version or ""):
+            package["Version"] = rows[0].version
+        packages.setdefault(winget_source(rows[0]), []).append(package)
+
     export_data = {
         "$schema": "https://aka.ms/winget-packages.schema.2.0.json",
-        "CreationDate": datetime.now().isoformat(),
+        "CreationDate": datetime.now().astimezone().isoformat(timespec="milliseconds"),
         "WinGetVersion": "1.0.0",
         "Sources": [
-            {
-                "SourceDetails": {
-                    "Argument": "https://cdn.winget.microsoft.com/cache",
-                    "Identifier": "Microsoft.Winget.Source_8wekyb3d8bbwe",
-                    "Name": "winget",
-                    "Type": "Microsoft.PreIndexed.Package",
-                },
-                "Packages": packages_list,
-            }
+            {"SourceDetails": details, "Packages": packages[source]}
+            for source, details in _WINGET_SOURCE_DETAILS.items()
+            if source in packages
         ],
     }
     with open(filepath, "w", encoding="utf-8") as f:
         json.dump(export_data, f, indent=2, ensure_ascii=False)
-    return len(winget_apps)
+    return len(matched)
 
 
 def write_pip_requirements_export(apps: List[Application], filepath: str, *, redacted: bool = False) -> int:
@@ -541,7 +576,7 @@ def _restore_command_lines(files: Dict[str, str]) -> List[str]:
         "",
     ]
     if "winget" in files:
-        lines.append('winget import -i ".\\winget-packages.json" --accept-package-agreements --accept-source-agreements')
+        lines.append(f'winget import -i ".\\winget-packages.json" {WINGET_IMPORT_OPTIONS}')
     if "pip" in files:
         lines.append('py -m pip install -r ".\\requirements.txt"')
     if "chocolatey" in files:
@@ -552,11 +587,14 @@ def _restore_command_lines(files: Dict[str, str]) -> List[str]:
 
 
 def _write_unmatched_report(apps: List[Application], filepath: str, files: Dict[str, str]):
-    package_manager_apps = {
-        app.name for app in apps
-        if app.winget_id or app.app_type in {"Python Package", "Chocolatey"}
-    }
-    unmatched = [app for app in apps if app.name not in package_manager_apps]
+    unmatched = [
+        app for app in apps
+        if not (
+            ("winget" in files and winget_source(app))
+            or ("pip" in files and app.app_type == "Python Package")
+            or ("chocolatey" in files and app.app_type == "Chocolatey")
+        )
+    ]
 
     with open(filepath, "w", encoding="utf-8") as f:
         f.write("# Unmatched and Skipped Applications\n\n")
@@ -584,6 +622,7 @@ def write_restore_bundle_export(
     *,
     overwrite: bool = False,
     redacted: bool = False,
+    exact_versions: bool = False,
 ) -> Dict[str, Any]:
     """Write a migration-ready restore bundle folder or zip and return its manifest."""
     apps = _prepare_export_apps(apps, redacted)
@@ -622,7 +661,11 @@ def write_restore_bundle_export(
     write_html_export(apps, str(root / "dashboard.html"), diagnostics, redacted=redacted)
     files["html_dashboard"] = "dashboard.html"
 
-    add_file("winget", "winget-packages.json", lambda path: write_winget_export(apps, path, redacted=redacted))
+    add_file(
+        "winget",
+        "winget-packages.json",
+        lambda path: write_winget_export(apps, path, redacted=redacted, exact_versions=exact_versions),
+    )
     add_file("pip", "requirements.txt", lambda path: write_pip_requirements_export(apps, path, redacted=redacted))
     add_file("chocolatey", "packages.config", lambda path: write_choco_export(apps, path, redacted=redacted))
 
@@ -846,6 +889,66 @@ def write_diff_report(diff: Dict[str, Any], filepath: Optional[str] = None) -> s
     return report
 
 
+def _check_winget_packages(content: str, restore_commands: str) -> Tuple[List[str], List[str]]:
+    """Return the errors and warnings that decide whether winget can import a file."""
+    name = "winget-packages.json"
+    try:
+        data = json.loads(content)
+    except (json.JSONDecodeError, TypeError) as e:
+        return [f"Malformed {name}: {e}"], []
+    sources = data.get("Sources", []) if isinstance(data, dict) else None
+    if not isinstance(sources, list) or not all(isinstance(source, dict) for source in sources):
+        return [f"Malformed {name}: it doesn't hold a list of sources"], []
+
+    errors: List[str] = []
+    warnings: List[str] = []
+    if "$schema" not in data:
+        warnings.append(f"{name} missing $schema field")
+
+    created = data.get("CreationDate")
+    if created is not None and not _WINGET_DATE.fullmatch(str(created)):
+        repaired = f"{created}+00:00"
+        if _WINGET_DATE.fullmatch(repaired):
+            errors.append(
+                f"winget refuses {name} because its CreationDate has no time zone. To repair it, "
+                f"open the file in Notepad, change \"{created}\" to \"{repaired}\" and save. "
+                f"Then run: winget import -i {name} {WINGET_IMPORT_OPTIONS}"
+            )
+        else:
+            errors.append(
+                f"winget refuses {name} because its CreationDate isn't a date it can read. "
+                "Use this form: 2026-12-22T21:00:00-05:00"
+            )
+
+    packages = [
+        package
+        for source in sources
+        for package in (source.get("Packages") or [])
+        if isinstance(package, dict)
+    ]
+    if not packages:
+        warnings.append(f"{name} has no packages")
+    if any("PackageVersion" in package for package in packages):
+        warnings.append(
+            f"{name} keeps versions where winget doesn't read them, so the newest versions get installed"
+        )
+    local_ids = sum(
+        str(package.get("PackageIdentifier", "")).upper().startswith(("ARP\\", "MSIX\\"))
+        for package in packages
+    )
+    if local_ids:
+        warnings.append(
+            f"{local_ids} of {len(packages)} entries in {name} name programs that only the old PC "
+            "knows. Reinstall those by hand"
+        )
+    if packages and "winget import" in restore_commands and "--ignore-unavailable" not in restore_commands:
+        warnings.append(
+            "restore-commands.ps1 stops at the first package winget can't find. "
+            "Add --ignore-unavailable to its winget import line"
+        )
+    return errors, warnings
+
+
 def validate_restore_bundle(bundle_path: str) -> Dict[str, Any]:
     """Validate a restore bundle directory or zip and return a structured report.
 
@@ -901,15 +1004,11 @@ def validate_restore_bundle(bundle_path: str) -> Dict[str, Any]:
             errors.append("Missing applist.json (core inventory)")
 
         if "winget-packages.json" in names:
-            try:
-                winget_data = json.loads(read("winget-packages.json"))
-                if "$schema" not in winget_data:
-                    warnings.append("winget-packages.json missing $schema field")
-                sources = winget_data.get("Sources", [])
-                if not sources or not any(s.get("Packages") for s in sources):
-                    warnings.append("winget-packages.json has no packages")
-            except (json.JSONDecodeError, TypeError) as e:
-                errors.append(f"Malformed winget-packages.json: {e}")
+            winget_errors, winget_warnings = _check_winget_packages(
+                read("winget-packages.json"), read("restore-commands.ps1") or ""
+            )
+            errors.extend(winget_errors)
+            warnings.extend(winget_warnings)
 
         if "requirements.txt" in names:
             pip_content = read("requirements.txt")

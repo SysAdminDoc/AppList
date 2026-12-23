@@ -12,6 +12,7 @@ from . import APP_NAME, APP_VERSION
 from .constants import parse_include_sources
 from .scanner import ApplicationScanner
 from .exports import (
+    count_without_winget_package,
     redact_diagnostics,
     write_txt_export,
     write_csv_export,
@@ -79,6 +80,11 @@ def build_cli_parser() -> argparse.ArgumentParser:
         "--overwrite",
         action="store_true",
         help="Allow overwriting an existing non-empty bundle folder.",
+    )
+    parser.add_argument(
+        "--exact-versions",
+        action="store_true",
+        help="Ask winget for the recorded versions instead of the newest (winget and bundle exports).",
     )
     parser.add_argument(
         "--skip-network",
@@ -292,7 +298,11 @@ def run_cli(argv: List[str]) -> int:
         if export_format == "bundle":
             result = writers["bundle"](
                 apps, str(output_path), diagnostics,
-                overwrite=args.overwrite, redacted=args.redact,
+                overwrite=args.overwrite, redacted=args.redact, exact_versions=args.exact_versions,
+            )
+        elif export_format == "winget":
+            result = writers["winget"](
+                apps, str(output_path), redacted=args.redact, exact_versions=args.exact_versions,
             )
         elif export_format in {"txt", "markdown", "json", "html"}:
             result = writers[export_format](apps, str(output_path), diagnostics, redacted=args.redact)
@@ -306,6 +316,10 @@ def run_cli(argv: List[str]) -> int:
     if isinstance(result, dict):
         exported_count = result.get("application_count", len(apps))
     print(f"Exported {exported_count} applications to {output_path}")
+    if export_format == "winget":
+        left_out = count_without_winget_package(apps)
+        if left_out:
+            print(f"Left out {left_out} of {len(apps)} rows that winget has no package for.")
 
     if args.emit_diagnostics:
         diag_path = Path(args.emit_diagnostics).expanduser()

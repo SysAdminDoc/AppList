@@ -71,7 +71,7 @@ A Windows application inventory tool for scanning, cataloging, comparing, and ex
 - Markdown grouped report
 - JSON snapshot for machine-readable diffing
 - HTML self-contained searchable dashboard
-- Winget import JSON
+- Winget import file, with Microsoft Store apps listed under their own source
 - pip `requirements.txt`
 - Chocolatey `packages.config`
 - Restore bundle ZIP with inventory, restore files, commands, and unmatched report
@@ -119,7 +119,9 @@ python AppList.py --export csv --output apps.csv --include store,winget
 python AppList.py --export html --output dashboard.html
 python AppList.py --export pip --output requirements.txt --include pip
 python AppList.py --export choco --output packages.config --include choco
+python AppList.py --export winget --output winget-packages.json
 python AppList.py --export bundle --output restore-bundle.zip
+python AppList.py --export bundle --output restore-bundle.zip --exact-versions
 python AppList.py --export ps1 --output install.ps1
 python AppList.py --export removal --output removal.ps1 --include debloat
 python AppList.py --export csv --output debloat.csv --include services,scheduled_tasks,provisioned
@@ -159,6 +161,19 @@ GitHub-ready grouped report for Desktop, Store, Unregistered, Chocolatey, Scoop,
 
 ### JSON Format
 Full AppList schema 1.3 with machine name, generation timestamp, privacy-safe identity keys, and application records for round-trippable snapshot diffing. Older snapshots without identity keys remain diff-compatible through deterministic legacy identity resolution.
+
+### Winget Import File
+Import it on the new PC with:
+
+```powershell
+winget import -i winget-packages.json --ignore-unavailable --accept-package-agreements --accept-source-agreements
+```
+
+Keep `--ignore-unavailable`. Without it, one package that winget can't find stops the whole import. Programs winget has no package for are left out, and AppList tells you how many.
+
+You get the newest version of each package. Add `--exact-versions` to ask for the versions you had. winget skips any version it no longer carries.
+
+Files made by v1.9.1 and earlier are refused with "JSON file is not valid". Run `--validate-bundle` on an old bundle and it tells you which line to change.
 
 ### Restore Bundle
 ZIP or folder output containing AppList JSON, Winget import JSON, pip requirements, Chocolatey config, Markdown and HTML reports, `restore-commands.ps1`, `manifest.json`, and `unmatched-skipped.md`.

@@ -1,5 +1,6 @@
 import csv
 import json
+import re
 import tempfile
 import unittest
 import zipfile
@@ -332,6 +333,138 @@ class ExportTests(unittest.TestCase):
             result = validate_restore_bundle(str(zip_path))
             self.assertTrue(result["valid"])
             self.assertEqual(result["errors"], [])
+
+    def _winget_file(self, apps, **options):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "winget.json"
+            count = write_winget_export(apps, str(path), **options)
+            return count, json.loads(path.read_text(encoding="utf-8"))
+
+    def test_winget_export_writes_a_file_winget_can_import(self):
+        apps = [
+            Application(name="Alpha", version="1.0", winget_id="Acme.Alpha", source="HKLM64"),
+            Application(name="Alpha (user)", version="1.0", winget_id="acme.alpha", source="HKCU"),
+            Application(name="Store Tool", version="2.0", winget_id="9NBLGGH4NNS1", app_type="Store App"),
+            Application(name="Store Installer", version="3.0", winget_id="XP99VR1BPSBQJ2"),
+            Application(name="Local", version="4.0", winget_id=r"ARP\Machine\X64\Local.App.Name"),
+            Application(name="Packaged", version="5.0", winget_id=r"MSIX\Acme.Packaged_1.0_x64__abc"),
+            Application(name="Cut off", version="6.0", winget_id="Acme.VeryLongNam" + chr(0x2026)),
+            Application(name="A service", winget_id="Acme.Sync.Service", app_type="Service"),
+        ]
+
+        count, data = self._winget_file(apps)
+
+        self.assertEqual(count, 3)
+        self.assertRegex(
+            data["CreationDate"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}[+-]\d\d:\d\d$"
+        )
+        by_source = {
+            source["SourceDetails"]["Name"]: source["Packages"] for source in data["Sources"]
+        }
+        # winget reads PackageIdentifier and Version and ignores every other field.
+        self.assertEqual(by_source, {
+            "winget": [{"PackageIdentifier": "Acme.Alpha"}],
+            "msstore": [
+                {"PackageIdentifier": "9NBLGGH4NNS1"},
+                {"PackageIdentifier": "XP99VR1BPSBQJ2"},
+            ],
+        })
+        self.assertEqual(data["Sources"][1]["SourceDetails"]["Identifier"], "StoreEdgeFD")
+
+    def test_winget_export_asks_for_exact_versions_only_when_told(self):
+        apps = [
+            Application(name="Alpha", version="1.0", winget_id="Acme.Alpha"),
+            Application(name="Beta", version="2.0", winget_id="Acme.Beta"),
+            Application(name="Beta old", version="1.9", winget_id="Acme.Beta"),
+            Application(name="Gamma", version="", winget_id="Acme.Gamma"),
+        ]
+
+        _, data = self._winget_file(apps, exact_versions=True)
+
+        self.assertEqual(data["Sources"][0]["Packages"], [
+            {"PackageIdentifier": "Acme.Alpha", "Version": "1.0"},
+            {"PackageIdentifier": "Acme.Beta"},
+            {"PackageIdentifier": "Acme.Gamma"},
+        ])
+
+    def test_winget_export_with_only_local_ids_is_refused(self):
+        with self.assertRaises(ValueError):
+            self._winget_file([Application(name="Local", winget_id=r"ARP\User\X64\Local")])
+
+    def test_unmatched_report_lists_every_row_without_a_restore_command(self):
+        apps = [
+            Application(name="Twin", version="1.0", winget_id="Acme.Twin", source="HKLM64"),
+            Application(name="Twin", version="9.9", source="HKCU"),
+            Application(name="Local Only", version="4.0", winget_id=r"ARP\Machine\X64\Local.App"),
+            Application(name="requests", version="2.32.3", app_type="Python Package"),
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp) / "bundle"
+            write_restore_bundle_export(apps, str(folder))
+            unmatched = (folder / "unmatched-skipped.md").read_text(encoding="utf-8")
+            commands = (folder / "restore-commands.ps1").read_text(encoding="utf-8")
+
+        rows = [line for line in unmatched.splitlines() if re.match(r"\| (?!Name|-)", line)]
+        self.assertEqual([row.split("|")[1:4] for row in rows], [
+            [" Local Only ", "  ", " 4.0 "],
+            [" Twin ", "  ", " 9.9 "],
+        ])
+        self.assertIn("--ignore-unavailable", commands)
+
+    def test_validate_bundle_explains_how_to_repair_an_old_winget_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp) / "old_bundle"
+            write_restore_bundle_export(
+                [Application(name="Alpha", version="1.0", winget_id="Acme.Alpha")], str(folder)
+            )
+            winget_path = folder / "winget-packages.json"
+            data = json.loads(winget_path.read_text(encoding="utf-8"))
+            # What v1.2.0 to v1.9.1 wrote.
+            data["CreationDate"] = "2026-08-01T10:00:00.123456"
+            data["Sources"][0]["Packages"] = [
+                {"PackageIdentifier": "Acme.Alpha", "PackageVersion": "1.0"},
+                {"PackageIdentifier": r"ARP\Machine\X64\Local", "PackageVersion": "4.0"},
+            ]
+            winget_path.write_text(json.dumps(data), encoding="utf-8")
+            (folder / "restore-commands.ps1").write_text(
+                'winget import -i ".\\winget-packages.json" --accept-package-agreements\n', encoding="utf-8"
+            )
+
+            before = validate_restore_bundle(str(folder))
+            repaired = winget_path.read_text(encoding="utf-8").replace(
+                "2026-08-01T10:00:00.123456", "2026-08-01T10:00:00.123456+00:00"
+            )
+            winget_path.write_text(repaired, encoding="utf-8")
+            after = validate_restore_bundle(str(folder))
+
+        self.assertFalse(before["valid"])
+        self.assertEqual(len(before["errors"]), 1)
+        self.assertIn('"2026-08-01T10:00:00.123456+00:00"', before["errors"][0])
+        self.assertIn("--ignore-unavailable", before["errors"][0])
+        warnings = "\n".join(before["warnings"])
+        self.assertIn("newest versions", warnings)
+        self.assertIn("1 of 2 entries", warnings)
+        self.assertIn("restore-commands.ps1", warnings)
+        self.assertTrue(after["valid"], after["errors"])
+
+    def test_validate_bundle_reports_unusable_winget_files(self):
+        cases = {
+            "[]": "list of sources",
+            '{"Sources": "none"}': "list of sources",
+            '{"Sources": [], "CreationDate": "yesterday"}': "isn't a date",
+            "{": "Malformed",
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp) / "bundle"
+            write_restore_bundle_export(
+                [Application(name="Alpha", winget_id="Acme.Alpha")], str(folder)
+            )
+            for content, expected in cases.items():
+                with self.subTest(content=content):
+                    (folder / "winget-packages.json").write_text(content, encoding="utf-8")
+                    result = validate_restore_bundle(str(folder))
+                    self.assertFalse(result["valid"])
+                    self.assertIn(expected, result["errors"][0])
 
     def test_validate_bundle_catches_missing_manifest(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -1,4 +1,6 @@
+import tempfile
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
@@ -25,6 +27,40 @@ class PaginationTests(unittest.TestCase):
         )
 
         self.assertEqual(counts, {"HKLM64": 2, "Unknown": 1})
+
+
+class WingetExportTests(unittest.TestCase):
+    def _export(self, apps):
+        window = SimpleNamespace(
+            filtered_apps=apps,
+            redact_exports_var=SimpleNamespace(get=lambda: False),
+            _ensure_exportable_rows=lambda: True,
+            _update_status=mock.Mock(),
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            path = str(Path(tmp) / "winget.json")
+            with mock.patch("applist.ui.filedialog.asksaveasfilename", return_value=path) as ask, \
+                    mock.patch("applist.ui.messagebox") as box:
+                AppListWindow._export_winget(window)
+        return ask, box
+
+    def test_message_says_what_was_left_out_and_how_to_import(self):
+        _ask, box = self._export([
+            Application(name="Alpha", winget_id="Acme.Alpha"),
+            Application(name="Local", winget_id=r"ARP\Machine\X64\Local"),
+            Application(name="Manual"),
+        ])
+
+        message = box.showinfo.call_args.args[1]
+        self.assertIn("Exported 1 matched packages", message)
+        self.assertIn("Left out 2 rows", message)
+        self.assertIn("--ignore-unavailable", message)
+
+    def test_local_ids_alone_are_not_offered_as_an_export(self):
+        ask, box = self._export([Application(name="Local", winget_id=r"ARP\Machine\X64\Local")])
+
+        ask.assert_not_called()
+        box.showwarning.assert_called_once()
 
 
 class FilterDebounceTests(unittest.TestCase):

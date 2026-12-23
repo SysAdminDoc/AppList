@@ -73,6 +73,34 @@ class CliTests(unittest.TestCase):
             self.assertIn("Alpha", report["present"])
             self.assertIn("Gamma", report["missing"])
 
+    def test_winget_export_reports_rows_it_left_out(self):
+        from unittest import mock
+        from applist.models import Application
+
+        apps = [
+            Application(name="Alpha", version="1.0", winget_id="Acme.Alpha"),
+            Application(name="Local", version="2.0", winget_id=r"ARP\\Machine\\X64\\Local"),
+            Application(name="Manual", version="3.0"),
+        ]
+        scanner_mock = mock.MagicMock()
+        scanner_mock.scan_all.return_value = apps
+        scanner_mock.scan_diagnostics = []
+
+        with tempfile.TemporaryDirectory() as tmp:
+            for flags, expected in (([], None), (["--exact-versions"], "1.0")):
+                with self.subTest(flags=flags):
+                    path = Path(tmp) / "winget.json"
+                    output = StringIO()
+                    with mock.patch("applist.cli.ApplicationScanner", return_value=scanner_mock):
+                        with redirect_stdout(output):
+                            exit_code = run_cli(["--export", "winget", "-o", str(path), *flags])
+                    package = json.loads(path.read_text(encoding="utf-8"))["Sources"][0]["Packages"][0]
+
+                    self.assertEqual(exit_code, 0)
+                    self.assertIn("Exported 1 applications", output.getvalue())
+                    self.assertIn("Left out 2 of 3 rows", output.getvalue())
+                    self.assertEqual(package.get("Version"), expected)
+
 
 if __name__ == "__main__":
     unittest.main()

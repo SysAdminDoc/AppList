@@ -29,6 +29,8 @@ from .exports import (
     write_csv_export,
     write_markdown_export,
     write_json_export,
+    WINGET_IMPORT_OPTIONS,
+    count_without_winget_package,
     write_winget_export,
     write_html_export,
     write_pip_requirements_export,
@@ -1459,8 +1461,8 @@ class AppListWindow(ctk.CTk):
     def _export_winget(self):
         if not self._ensure_exportable_rows():
             return
-        winget_apps = [a for a in self.filtered_apps if a.winget_id]
-        if not winget_apps:
+        left_out = count_without_winget_package(self.filtered_apps)
+        if left_out == len(self.filtered_apps):
             self._update_status("No winget package IDs in the current filtered view.")
             messagebox.showwarning("No Winget IDs",
                 "None of the scanned applications could be matched to a winget package ID.\n\n"
@@ -1478,7 +1480,8 @@ class AppListWindow(ctk.CTk):
             self._update_status(f"Exported {exported_count} winget packages.")
             messagebox.showinfo("Export Complete",
                 f"Exported {exported_count} matched packages to:\n{filepath}\n\n"
-                f"To restore, run:\n  winget import -i \"{filepath}\"")
+                f"Left out {left_out} rows that winget has no package for.\n\n"
+                f"To restore, run:\n  winget import -i \"{filepath}\" {WINGET_IMPORT_OPTIONS}")
         except (OSError, TypeError, ValueError) as e:
             self._update_status("Winget export failed.")
             messagebox.showerror("Export Error", f"Failed to export:\n{e}")

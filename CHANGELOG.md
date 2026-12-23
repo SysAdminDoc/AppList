@@ -2,6 +2,18 @@
 
 All notable changes to AppList will be documented in this file.
 
+## Unreleased
+
+### Added
+- `--exact-versions` makes Winget and restore bundle exports ask for the versions you had. Without it winget installs the newest ones, as before.
+
+### Fixed
+- `winget import` accepts the files AppList writes. Every earlier file was refused with "JSON file is not valid" because its date had no time zone. If you still have an old restore bundle, `--validate-bundle` says which line to change so you can use it.
+- Winget exports no longer include IDs that only exist on the old PC, or service names. One of those was enough to stop the whole import. Microsoft Store apps are now listed under the Store source.
+- `restore-commands.ps1` carries on when winget can't find a package.
+- The Winget export says how many rows it left out, in the window and on the command line.
+- `unmatched-skipped.md` lists every program you'll have to reinstall by hand. It used to skip one that shared its name with a program winget knew.
+
 ## [v1.9.1] - 2026-08-11
 
 ### Changed
