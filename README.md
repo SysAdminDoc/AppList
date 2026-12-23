@@ -34,11 +34,11 @@ A Windows application inventory tool for scanning, cataloging, comparing, and ex
 - Scheduled-task inventory (non-Microsoft, non-disabled tasks)
 - AppX provisioned-package scan — the system-wide debloat surface that reinstalls for new users (needs admin)
 - Portable apps in your own tools folders, leaving out anything an installed program already owns
-- Driver inventory via pnputil
+- Driver inventory via pnputil, with each driver's newest version and its date
 - Windows optional features that are turned on, by the names Windows shows for them, without administrator rights
 - WSL distribution inventory
 - Rows of their own for winget packages that no other source lists
-- OEM bloatware flagging with curated publisher signatures
+- OEM bloatware flagging with curated publisher signatures, for programs and Store apps but not drivers or services
 - Measured directory size alongside estimated size
 
 ### Detailed Information Captured

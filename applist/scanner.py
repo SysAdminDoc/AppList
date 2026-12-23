@@ -22,9 +22,11 @@ from .fileinfo import known_folder, read_version_info
 from .ledger import exit_code_text, hide_secrets, is_administrator, utc_stamp
 from .models import SCAN_CANCELLED, Application, ScanDiagnostic, ScanResult, build_application_identity
 from .commands import NOT_A_PACKAGE, appx_family_name, ps_quote, system_path, winget_id_source, winget_source
+from .drivers import read_drivers
 from .services import read_service_states, resolve_text
 from .constants import (
     ADMIN_ONLY_SOURCES,
+    BLOATWARE_TYPES,
     FEATURES_SCRIPT,
     LIST_OR_FAIL,
     READ_FULLY,
@@ -674,69 +676,38 @@ class ApplicationScanner:
         return apps
 
     def scan_drivers(self) -> List[Application]:
-        """Scan third-party drivers via pnputil /enum-drivers."""
-        apps: List[Application] = []
+        """List the third-party drivers in Windows' driver store."""
+        drivers = None
         try:
-            result = self._run_command(
-                ["pnputil", "/enum-drivers"],
-                timeout=30,
-                label="Driver inventory",
-            )
-            if result.returncode != 0:
-                return apps
-            if not (result.stdout or "").strip():
-                self._log_warning("Driver inventory gave an empty answer")
-                return apps
-
-            current: Dict[str, str] = {}
-            for line in result.stdout.splitlines():
-                line = line.strip()
-                if not line:
-                    if current.get("driver_name"):
-                        name = current.get("driver_name", "")
-                        norm = self._normalize_name(name)
-                        if norm not in self.seen_apps:
-                            self.seen_apps.add(norm)
-                            apps.append(Application(
-                                name=name,
-                                publisher=current.get("provider", current.get("class_name", "")),
-                                version=current.get("version", ""),
-                                install_date=current.get("date", ""),
-                                source="Driver",
-                                app_type="Driver",
-                            ))
-                    current = {}
-                    continue
-                if ":" in line:
-                    key, _, value = line.partition(":")
-                    key = key.strip().lower()
-                    value = value.strip()
-                    if "original" in key and "name" in key:
-                        current["driver_name"] = value
-                    elif "provider" in key:
-                        current["provider"] = value
-                    elif "class name" in key:
-                        current["class_name"] = value
-                    elif "version" in key and "driver" in key:
-                        current["version"] = value
-                    elif "date" in key and "driver" in key:
-                        current["date"] = value
-            if current.get("driver_name"):
-                name = current["driver_name"]
-                norm = self._normalize_name(name)
-                if norm not in self.seen_apps:
-                    self.seen_apps.add(norm)
-                    apps.append(Application(
-                        name=name,
-                        publisher=current.get("provider", current.get("class_name", "")),
-                        version=current.get("version", ""),
-                        install_date=current.get("date", ""),
-                        source="Driver",
-                        app_type="Driver",
-                    ))
+            # XML has no translated labels, but older versions of Windows can only write text.
+            for options in (["/format", "xml"], []):
+                result = self._run_command(
+                    ["pnputil", "/enum-drivers", *options], timeout=30, label="Driver inventory", warn=not options
+                )
+                if result.returncode == 0:
+                    drivers = read_drivers(result.stdout or "")
+                if drivers is not None:
+                    break
         except (subprocess.SubprocessError, OSError) as e:
             self._log_warning(f"Drivers couldn't be listed: {e}")
-        return apps
+            return []
+        if drivers is None:
+            if result.returncode == 0:
+                self._log_warning("AppList couldn't read what pnputil printed about drivers")
+            return []
+        if not (result.stdout or "").strip():
+            self._log_warning("Driver inventory gave an empty answer")
+        return [
+            Application(
+                name=driver["name"],
+                publisher=driver["publisher"],
+                version=driver["version"],
+                install_date=driver["date"],
+                source="Driver",
+                app_type="Driver",
+            )
+            for driver in drivers
+        ]
 
     @staticmethod
     def _has_wsl_distros() -> bool:
@@ -981,6 +952,8 @@ class ApplicationScanner:
 
     def _apply_bloatware_flags(self):
         for app in self.applications:
+            if app.app_type not in BLOATWARE_TYPES:
+                continue
             publisher_lower = app.publisher.lower().strip()
             name_lower = app.name.lower()
             if publisher_lower in OEM_BLOATWARE_PUBLISHERS:

@@ -268,6 +268,8 @@ ConvertTo-Json -InputObject $packages -Depth 2
 
 STORE_ARCHITECTURES = {"x86": "x86", "x64": "x64", "arm": "Arm", "arm64": "Arm64", "neutral": "neutral"}
 
+# A PC maker's drivers and services come with its hardware, not as extras.
+BLOATWARE_TYPES = {"Desktop", "Store App", "Provisioned Package"}
 OEM_BLOATWARE_PUBLISHERS = {
     "cyberlink",
     "corel corporation",

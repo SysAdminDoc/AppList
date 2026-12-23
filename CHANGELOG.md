@@ -37,6 +37,8 @@ All notable changes to AppList will be documented in this file.
 
 ### Fixed
 - A normal scan lists the Windows features you have turned on. Before, that took administrator rights and the list was empty without them.
+- Drivers show their version and their date in separate columns, with the date as year, month and day. When Windows still has older packages of a driver, you get the newest one, not whichever came first. This works on PCs that aren't in English too.
+- Drivers, services and scheduled tasks from Dell, HP and others are no longer marked as OEM bloatware. Only programs and Store apps can be.
 - `unmatched-skipped.md` no longer says every app can be restored when part of the scan failed.
 - When Windows answers a question about drivers, features, tasks, Store apps or WSL with nothing at all, the scan says so. It used to look the same as having none. A PC with no WSL distributions doesn't get a warning for that anymore.
 - Programs you installed normally no longer show up a second time as "Desktop (Unregistered)" or "Portable". AppList now checks each folder against the install location, icon and uninstaller that every installed program registers. Packages that register no folder at all are matched by name and version.
