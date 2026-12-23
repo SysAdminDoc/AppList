@@ -1,10 +1,6 @@
 """Configuration constants for AppList."""
 
-import os
-import shlex
-import ctypes
 import winreg
-from typing import List
 
 # Catppuccin Mocha Theme Colors
 # https://github.com/catppuccin/catppuccin
@@ -40,19 +36,6 @@ REGISTRY_PATHS = [
     (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall", "HKLM32"),
     (winreg.HKEY_CURRENT_USER, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall", "HKCU"),
 ]
-
-SHELL_HOST_EXECUTABLES = {
-    "cmd",
-    "cmd.exe",
-    "powershell",
-    "powershell.exe",
-    "pwsh",
-    "pwsh.exe",
-    "wscript",
-    "wscript.exe",
-    "cscript",
-    "cscript.exe",
-}
 
 CANONICAL_SCAN_SOURCES = {
     "registry",
@@ -156,38 +139,6 @@ UPGRADE_FILTERS = [
     "Winget Matched",
     "No Winget Match",
 ]
-
-
-def split_windows_command_line(command_line: str) -> List[str]:
-    """Split a Windows command line without invoking a command shell."""
-    expanded = os.path.expandvars(command_line.strip())
-    if not expanded:
-        return []
-
-    if not hasattr(ctypes, "windll"):
-        return shlex.split(expanded, posix=False)
-
-    argc = ctypes.c_int()
-    shell32 = ctypes.windll.shell32
-    shell32.CommandLineToArgvW.argtypes = [
-        ctypes.c_wchar_p,
-        ctypes.POINTER(ctypes.c_int),
-    ]
-    shell32.CommandLineToArgvW.restype = ctypes.POINTER(ctypes.c_wchar_p)
-
-    argv = shell32.CommandLineToArgvW(expanded, ctypes.byref(argc))
-    if not argv:
-        raise ValueError("Unable to parse uninstall command.")
-
-    try:
-        return [argv[i] for i in range(argc.value)]
-    finally:
-        ctypes.windll.kernel32.LocalFree(ctypes.cast(argv, ctypes.c_void_p))
-
-
-def is_shell_host_command(executable: str) -> bool:
-    """Return True when a command would delegate execution to a script shell."""
-    return os.path.basename(executable).lower() in SHELL_HOST_EXECUTABLES
 
 
 def parse_include_sources(raw_sources: str) -> set:

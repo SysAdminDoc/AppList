@@ -590,6 +590,34 @@ class ScannerTests(unittest.TestCase):
         self.assertEqual(apps[0].name, "FabrikamUpdate")
         self.assertIn("Disable-ScheduledTask", apps[0].uninstall_command)
 
+    def test_registry_scan_offers_no_uninstall_where_windows_hides_its_own(self):
+        command = r"C:\Acme\setup.exe --uninstall"
+        fake_winreg = FakeWinreg({r"SOFTWARE\TestApps": {
+            "Built In": {"DisplayName": "Built In", "UninstallString": command, "NoRemove": 1},
+            "Normal": {"DisplayName": "Normal", "UninstallString": command, "NoRemove": 0},
+        }})
+        with mock.patch.object(scanner_module, "winreg", fake_winreg), mock.patch.object(
+            scanner_module, "REGISTRY_PATHS", [(fake_winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\TestApps", "HKLM64")],
+        ):
+            apps = ApplicationScanner().scan_registry()
+
+        self.assertEqual(
+            {app.name: app.uninstall_command for app in apps}, {"Built In": "", "Normal": command}
+        )
+
+    def test_recorded_service_and_task_commands_quote_names_literally(self):
+        scanner = ApplicationScanner()
+        service = [{"Name": "O'Neil$(calc)", "DisplayName": "O'Neil Sync"}]
+        task = [{"TaskName": "Tick $(calc)", "TaskPath": "\\O'Neil\\", "State": "Ready"}]
+        for payload, scan, expected in (
+            (service, scanner.scan_services, "Set-Service -Name 'O''Neil$(calc)' -StartupType Disabled"),
+            (task, scanner.scan_scheduled_tasks,
+             "Disable-ScheduledTask -TaskName 'Tick $(calc)' -TaskPath '\\O''Neil\\'"),
+        ):
+            completed = mock.Mock(returncode=0, stdout=json.dumps(payload), stderr="")
+            with mock.patch.object(scanner, "_run_command", return_value=completed):
+                self.assertEqual(scan()[0].uninstall_command, expected)
+
     def test_provisioned_scan_builds_remove_command(self):
         payload = [{
             "DisplayName": "Microsoft.XboxGamingOverlay", "PublisherId": "8wekyb",

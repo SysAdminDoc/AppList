@@ -59,7 +59,7 @@ A Windows application inventory tool for scanning, cataloging, comparing, and ex
 - Type, source, and upgrade/data-quality filters
 - First-run, scanning, no-match, error, and empty-result states
 - Warning status when a scan completes with skipped or degraded sources
-- Context menu actions that disable when unavailable
+- Right-click menu for copying details, opening folders and registry keys, and uninstalling
 - Group-by dropdown for Source, Publisher, Install Year, and Drive
 - Column chooser with persistent layout saved to AppData
 - Before-vs-After baseline compare mode
@@ -75,8 +75,8 @@ A Windows application inventory tool for scanning, cataloging, comparing, and ex
 - pip `requirements.txt`
 - Chocolatey `packages.config`
 - Restore bundle ZIP with inventory, restore files, commands, and unmatched report
-- PowerShell install script with winget/pip/choco/scoop one-liners
-- PowerShell **removal/disable** script with a per-source uninstall method (registry uninstall string, `Remove-AppxPackage`, `Remove-AppxProvisionedPackage`, `Set-Service … Disabled`, `Disable-ScheduledTask`, `choco/scoop/pip uninstall`, `winget uninstall`). Ships as a **dry run by default** (`$DryRun = $true`) so nothing is removed until you review and arm it
+- PowerShell install script using winget, pip, Chocolatey and Scoop
+- PowerShell removal script that uninstalls programs and disables services and scheduled tasks
 - Privacy-safe redacted exports via `--redact` flag
 - Intune-style compliance report via `--compliance` flag
 
@@ -183,6 +183,19 @@ Files made by v1.9.1 and earlier are refused with "JSON file is not valid". Run 
 
 ### Restore Bundle
 ZIP or folder output containing AppList JSON, Winget import JSON, pip requirements, Chocolatey config, Markdown and HTML reports, `restore-commands.ps1`, `manifest.json`, and `unmatched-skipped.md`.
+
+### Install, Removal and Restore Scripts
+Every PowerShell script AppList writes is a dry run. It prints each step and changes nothing until you add `-Run`:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File install.ps1
+powershell -ExecutionPolicy Bypass -File install.ps1 -Run
+powershell -ExecutionPolicy Bypass -File removal.ps1 -Run -AllowPackageManagers
+```
+
+The removal script has to run as administrator. Its winget, Chocolatey, Scoop and pip steps also need `-AllowPackageManagers`. Services and scheduled tasks are disabled, never deleted. If you signed in with one account and gave another one's password to get administrator rights, it skips apps that only the first account has.
+
+Many programs record their own uninstall command. Another program could have changed it, so AppList never runs one. The removal script lists them as `REVIEW` comments, and the right-click menu copies the command and offers to open Installed apps in Windows Settings. Windows Installer (MSI) and Microsoft Store apps can be uninstalled straight from the menu.
 
 ## Tips for Windows Reinstallation
 

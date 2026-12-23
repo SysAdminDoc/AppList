@@ -7,7 +7,15 @@ All notable changes to AppList will be documented in this file.
 ### Added
 - `--exact-versions` makes Winget and restore bundle exports ask for the versions you had. Without it winget installs the newest ones, as before.
 
+### Changed
+- Install, removal and restore scripts all start as a dry run. Add `-Run` to make changes. The removal script also needs `-AllowPackageManagers` before it uses winget, Chocolatey, Scoop or pip.
+- AppList no longer runs a program's own uninstall command, because any other program could have changed it. The right-click menu copies the command for you to check and can open Installed apps in Windows Settings. MSI and Microsoft Store apps still uninstall from the menu, and AppList now tells you whether it worked.
+- The PowerShell install script gets the newest version of each winget package. Add `--exact-versions` for the versions you had.
+
 ### Fixed
+- App names can't run as code in the scripts AppList writes. A line break or a quote in a name was enough before.
+- "Uninstall" on a startup item no longer starts the program. The menu now offers to copy its startup command instead.
+- The removal script leaves out programs that Windows itself won't uninstall, such as Microsoft Edge on some PCs. It also stopped guessing at Store apps by part of their name, which could have removed the wrong ones.
 - AppList.exe opens its window again. The v1.8.0 download stopped at an error that ended in `KeyError: 'bg_input'`.
 - AppList.exe is built with PyInstaller 6.22.3. If you run the v1.8.0 exe as administrator, please update, because the PyInstaller it was built with had a flaw that could let another program on the PC run its own code with those rights ([GHSA-9fxf-4qw3-ghmr](https://github.com/pyinstaller/pyinstaller/security/advisories/GHSA-9fxf-4qw3-ghmr)).
 - `winget import` accepts the files AppList writes. Every earlier file was refused with "JSON file is not valid" because its date had no time zone. If you still have an old restore bundle, `--validate-bundle` says which line to change so you can use it.

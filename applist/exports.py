@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from . import APP_NAME, APP_VERSION, JSON_SCHEMA_VERSION
-from .commands import winget_source
+from .commands import ScriptAction, build_script, install_action, removal_action, winget_source
 from .models import Application, ScanDiagnostic, application_identity
 
 
@@ -450,140 +450,74 @@ def write_choco_export(apps: List[Application], filepath: str, *, redacted: bool
     return len(choco_apps)
 
 
-def write_powershell_export(apps: List[Application], filepath: str, *, redacted: bool = False) -> int:
-    """Write a PowerShell script with install one-liners for each app."""
-    apps = _prepare_export_apps(apps, redacted)
-    lines = [
-        f"# {APP_NAME} v{APP_VERSION} - PowerShell Install Script",
-        f"# Generated: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}",
-        f"# Applications: {len(apps)}",
+def _script_header(title: str, *notes: str) -> List[str]:
+    return [
+        f"{APP_NAME} v{APP_VERSION} - {title}",
+        f"Generated: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}",
         "",
+        "This is a dry run: it only prints what it would do. Read it first, then",
+        "run it with -Run, or change $DryRun below to $false.",
+        *notes,
     ]
-    count = 0
-    for app in sorted(apps, key=lambda a: a.name.lower()):
-        if app.winget_id:
-            ver = f" --version {app.version}" if app.version else ""
-            lines.append(f"winget install --id {app.winget_id}{ver} --accept-package-agreements --accept-source-agreements")
-            count += 1
-        elif app.app_type == "Python Package":
-            ver = f"=={app.version}" if app.version else ""
-            lines.append(f"py -m pip install '{app.name}{ver}'")
-            count += 1
-        elif app.app_type == "Chocolatey":
-            ver = f" --version {app.version}" if app.version else ""
-            lines.append(f"choco install '{app.name}'{ver} -y")
-            count += 1
-        elif app.app_type == "Scoop":
-            lines.append(f"scoop install '{app.name}'")
-            count += 1
-        else:
-            lines.append(f"# Manual: {app.name} v{app.version} ({app.publisher})" if app.publisher else f"# Manual: {app.name} v{app.version}")
+
+
+def _write_script(filepath: str, script: str):
+    # Windows PowerShell reads a script without a byte order mark in the PC's
+    # old code page, which garbles names and can break their quoting.
+    with open(filepath, "w", encoding="utf-8-sig") as f:
+        f.write(script)
+
+
+def write_powershell_export(
+    apps: List[Application], filepath: str, *, redacted: bool = False, exact_versions: bool = False
+) -> int:
+    """Write a PowerShell script that installs each app with its package manager."""
+    apps = _prepare_export_apps(apps, redacted)
+    steps = [(app.name, install_action(app, exact_versions)) for app in sorted(apps, key=lambda a: a.name.lower())]
+    count = sum(1 for _, action in steps if action.script)
     if count == 0:
         raise ValueError("No applications have package-manager install commands.")
-    with open(filepath, "w", encoding="utf-8") as f:
-        f.write("\n".join(lines) + "\n")
+    header = _script_header("Install Script", f"Applications: {len(apps)}")
+    _write_script(filepath, build_script(header, [("", steps)]))
     return count
-
-
-def _removal_command_for(app: Application) -> Optional[str]:
-    """Return a per-source removal/disable command for an application, or None."""
-    app_type = app.app_type
-    if app_type == "Store App":
-        return app.uninstall_command or f'Get-AppxPackage "*{app.name.replace("[Store] ", "")}*" | Remove-AppxPackage'
-    if app_type == "Provisioned Package":
-        return app.uninstall_command  # Remove-AppxProvisionedPackage ...
-    if app_type in {"Service", "Scheduled Task"}:
-        return app.uninstall_command  # Set-Service ... Disabled / Disable-ScheduledTask ...
-    if app_type == "Startup":
-        if app.source and "Folder" in app.source and app.executable_path:
-            return f'Remove-Item -LiteralPath "{app.executable_path}" -Force  # startup shortcut'
-        return f'# Startup (registry Run): remove value "{app.name}" from the Run key manually'
-    if app_type == "Chocolatey":
-        return f'choco uninstall "{app.name}" -y'
-    if app_type == "Scoop":
-        return f'scoop uninstall "{app.name}"'
-    if app_type == "Python Package":
-        return f'py -m pip uninstall -y "{app.name}"'
-    if app.winget_id:
-        return f'winget uninstall --id {app.winget_id} --silent --accept-source-agreements'
-    if app.uninstall_command:
-        return app.uninstall_command
-    return None
 
 
 def write_removal_script_export(apps: List[Application], filepath: str, *, redacted: bool = False) -> int:
-    """Write a per-source removal/disable PowerShell script (folded in from
-    SoftwareScannerGUI). Defaults to a dry run — set $DryRun = $false to arm it.
+    """Write a dry-run PowerShell script that removes or disables each app.
+
+    Returns how many entries the script can run. The rest are comments for a
+    person to review.
     """
     apps = _prepare_export_apps(apps, redacted)
-    grouped: Dict[str, List[str]] = {}
-    count = 0
+    grouped: Dict[str, List[Tuple[str, ScriptAction]]] = {}
     for app in sorted(apps, key=lambda a: (a.app_type, a.name.lower())):
-        command = _removal_command_for(app)
-        if not command:
-            continue
-        grouped.setdefault(app.app_type, [])
-        label = app.name.replace("`", "'")
-        grouped[app.app_type].append((label, command))
-        if not command.lstrip().startswith("#"):
-            count += 1
-
-    if count == 0:
+        action = removal_action(app)
+        if action:
+            grouped.setdefault(app.app_type, []).append((app.name, action))
+    if not grouped:
         raise ValueError("No applications have a removal command available.")
 
-    lines = [
-        "#Requires -RunAsAdministrator",
-        f"# {APP_NAME} v{APP_VERSION} - Removal / Disable Script",
-        f"# Generated: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}",
-        "#",
-        "# SAFETY: this script is a DRY RUN by default. Review every line, then",
-        "#         set $DryRun = $false to actually remove/disable the items.",
-        "#         Services and scheduled tasks are DISABLED, not deleted.",
-        "",
-        "$DryRun = $true",
-        "$ErrorActionPreference = 'Continue'",
-        "$removed = 0; $failed = 0",
-        "",
-        "function Invoke-Removal([string]$Label, [string]$Command) {",
-        "    if ($DryRun) { Write-Host \"[dry-run] $Label -> $Command\" -ForegroundColor Yellow; return }",
-        "    Write-Host \"[remove] $Label\" -ForegroundColor Cyan",
-        "    try { Invoke-Expression $Command; $script:removed++ }",
-        "    catch { Write-Warning \"Failed: $Label -> $($_.Exception.Message)\"; $script:failed++ }",
-        "}",
-        "",
-    ]
-    for app_type in sorted(grouped):
-        lines.append(f"# ── {app_type} ──")
-        for label, command in grouped[app_type]:
-            if command.lstrip().startswith("#"):
-                lines.append(command)
-            else:
-                safe_label = label.replace('"', "'")
-                safe_command = command.replace("'", "''")
-                lines.append(f"Invoke-Removal -Label \"{safe_label}\" -Command '{safe_command}'")
-        lines.append("")
-
-    lines.append('Write-Host "Done. Removed/disabled: $removed, Failed: $failed" -ForegroundColor Green')
-    with open(filepath, "w", encoding="utf-8") as f:
-        f.write("\n".join(lines) + "\n")
-    return count
+    header = _script_header(
+        "Removal / Disable Script",
+        "winget, Chocolatey, Scoop and pip steps also need -AllowPackageManagers.",
+        "Services and scheduled tasks are disabled, not deleted.",
+        "REVIEW lines never run. They hold text that other programs wrote.",
+    )
+    _write_script(filepath, build_script(header, sorted(grouped.items()), removal=True))
+    return sum(1 for steps in grouped.values() for _, action in steps if action.script)
 
 
-def _restore_command_lines(files: Dict[str, str]) -> List[str]:
-    lines = [
-        "# AppList restore commands",
-        "# Review unmatched-skipped.md before running.",
-        "",
-    ]
-    if "winget" in files:
-        lines.append(f'winget import -i ".\\winget-packages.json" {WINGET_IMPORT_OPTIONS}')
-    if "pip" in files:
-        lines.append('py -m pip install -r ".\\requirements.txt"')
-    if "chocolatey" in files:
-        lines.append('choco install ".\\packages.config" -y')
-    if len(lines) == 3:
-        lines.append("# No package-manager restore commands were generated for this bundle.")
-    return lines
+def _restore_script(files: Dict[str, str]) -> str:
+    commands = {
+        "winget": f"winget import --import-file (Join-Path $PSScriptRoot 'winget-packages.json') {WINGET_IMPORT_OPTIONS}",
+        "pip": "py -m pip install -r (Join-Path $PSScriptRoot 'requirements.txt')",
+        "chocolatey": "choco install (Join-Path $PSScriptRoot 'packages.config') -y",
+    }
+    steps = [
+        (files[key], ScriptAction(command)) for key, command in commands.items() if key in files
+    ] or [("", ScriptAction(note="No package manager can restore anything in this bundle."))]
+    header = _script_header("Restore Commands", "unmatched-skipped.md lists what you have to install by hand.")
+    return build_script(header, [("", steps)])
 
 
 def _write_unmatched_report(apps: List[Application], filepath: str, files: Dict[str, str]):
@@ -669,8 +603,7 @@ def write_restore_bundle_export(
     add_file("pip", "requirements.txt", lambda path: write_pip_requirements_export(apps, path, redacted=redacted))
     add_file("chocolatey", "packages.config", lambda path: write_choco_export(apps, path, redacted=redacted))
 
-    restore_commands = _restore_command_lines(files)
-    (root / "restore-commands.ps1").write_text("\n".join(restore_commands) + "\n", encoding="utf-8")
+    _write_script(str(root / "restore-commands.ps1"), _restore_script(files))
     files["restore_commands"] = "restore-commands.ps1"
     _write_unmatched_report(apps, str(root / "unmatched-skipped.md"), files)
     files["unmatched_report"] = "unmatched-skipped.md"

@@ -1,3 +1,4 @@
+import io
 import tempfile
 import unittest
 from pathlib import Path
@@ -61,6 +62,81 @@ class WingetExportTests(unittest.TestCase):
 
         ask.assert_not_called()
         box.showwarning.assert_called_once()
+
+
+class UninstallTests(unittest.TestCase):
+    MSI = "MsiExec.exe /X{12345678-90AB-CDEF-1234-567890ABCDEF}"
+
+    def _window(self, app):
+        window = SimpleNamespace(
+            statuses=[],
+            scheduled=[],
+            _get_selected_app=lambda: app,
+            _copy_to_clipboard=mock.Mock(),
+            context_menu=mock.Mock(),
+        )
+        window._update_status = window.statuses.append
+        window.after = lambda _delay, callback, *args: window.scheduled.append((callback, args))
+        window._watch_uninstall = lambda *args: AppListWindow._watch_uninstall(window, *args)
+        window._review_uninstall = lambda row: AppListWindow._review_uninstall(window, row)
+        return window
+
+    def test_vendor_commands_are_copied_for_review_and_never_started(self):
+        app = Application(name="Vendor", uninstall_command='"C:\\Acme\\unins000.exe" /SILENT')
+        window = self._window(app)
+        with mock.patch("applist.ui.messagebox") as box, mock.patch("applist.ui.os.startfile") as start, \
+                mock.patch("applist.ui.subprocess.Popen") as popen:
+            box.askyesno.return_value = True
+            AppListWindow._uninstall_app(window)
+
+        popen.assert_not_called()
+        window._copy_to_clipboard.assert_called_once_with(app.uninstall_command, "Uninstall command")
+        self.assertIn(app.uninstall_command, box.askyesno.call_args.args[1])
+        start.assert_called_once_with("ms-settings:appsfeatures")
+
+    def test_msi_uninstall_waits_for_the_result(self):
+        for code, expected in ((0, "was uninstalled"), (3010, "Restart Windows"), (1602, "cancelled")):
+            with self.subTest(code=code):
+                window = self._window(Application(name="Alpha", uninstall_command=self.MSI))
+                process = mock.Mock(poll=mock.Mock(side_effect=[None, code]))
+                with mock.patch("applist.ui.messagebox") as box, \
+                        mock.patch("applist.ui.subprocess.Popen", return_value=process) as popen:
+                    AppListWindow._uninstall_app(window)
+                    self.assertEqual(window.statuses, ["Uninstalling Alpha..."])
+                    callback, args = window.scheduled.pop()
+                    callback(*args)
+
+                self.assertTrue(popen.call_args.args[0][0].lower().endswith(r"\system32\msiexec.exe"))
+                self.assertIn(expected, window.statuses[-1])
+                self.assertEqual(window.scheduled, [])
+                box.showerror.assert_not_called()
+
+    def test_failed_uninstall_shows_the_exit_code_and_reason(self):
+        window = self._window(None)
+        with mock.patch("applist.ui.messagebox") as box:
+            AppListWindow._watch_uninstall(
+                window, "Alpha", mock.Mock(poll=mock.Mock(return_value=1)), io.BytesIO(b"access denied")
+            )
+
+        self.assertIn("exit code 1", box.showerror.call_args.args[1])
+        self.assertIn("access denied", box.showerror.call_args.args[1])
+        self.assertIn("wasn't uninstalled", window.statuses[-1])
+
+    def test_menu_offers_uninstall_only_where_it_makes_sense(self):
+        for app, copy_label, label, state in (
+            (Application(name="Msi", uninstall_command=self.MSI), "Copy Uninstall Command", "Uninstall", "normal"),
+            (Application(name="Vendor", uninstall_command="x.exe"),
+             "Copy Uninstall Command", "Review Uninstall Command", "normal"),
+            (Application(name="Tray", app_type="Startup", uninstall_command="tray.exe"),
+             "Copy Startup Command", "Uninstall", "disabled"),
+            (Application(name="Nothing"), "Copy Uninstall Command", "Uninstall", "disabled"),
+        ):
+            with self.subTest(app=app.name):
+                window = self._window(app)
+                AppListWindow._sync_context_menu_state(window, app)
+                entries = {call.args[0]: call.kwargs for call in window.context_menu.entryconfig.call_args_list}
+                self.assertEqual(entries[3]["label"], copy_label)
+                self.assertEqual(entries[11], {"label": label, "state": state})
 
 
 class FilterDebounceTests(unittest.TestCase):

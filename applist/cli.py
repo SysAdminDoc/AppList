@@ -84,7 +84,7 @@ def build_cli_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--exact-versions",
         action="store_true",
-        help="Ask winget for the recorded versions instead of the newest (winget and bundle exports).",
+        help="Ask winget for the recorded versions instead of the newest (winget, ps1 and bundle exports).",
     )
     parser.add_argument(
         "--skip-network",
@@ -300,8 +300,8 @@ def run_cli(argv: List[str]) -> int:
                 apps, str(output_path), diagnostics,
                 overwrite=args.overwrite, redacted=args.redact, exact_versions=args.exact_versions,
             )
-        elif export_format == "winget":
-            result = writers["winget"](
+        elif export_format in {"winget", "ps1"}:
+            result = writers[export_format](
                 apps, str(output_path), redacted=args.redact, exact_versions=args.exact_versions,
             )
         elif export_format in {"txt", "markdown", "json", "html"}:

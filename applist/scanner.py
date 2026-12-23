@@ -17,6 +17,7 @@ from time import monotonic
 from typing import Callable, Dict, List, Optional, Tuple
 
 from .models import Application, ScanDiagnostic
+from .commands import ps_quote
 from .constants import (
     REGISTRY_PATHS,
     OEM_BLOATWARE_PUBLISHERS,
@@ -627,7 +628,7 @@ class ApplicationScanner:
                 apps.append(Application(
                     name=name,
                     executable_path=str(svc.get("PathName") or "").strip().strip('"'),
-                    uninstall_command=f'Set-Service -Name "{short}" -StartupType Disabled',
+                    uninstall_command=f"Set-Service -Name {ps_quote(short)} -StartupType Disabled",
                     source="Service",
                     app_type="Service",
                     architecture=start_mode,
@@ -676,7 +677,9 @@ class ApplicationScanner:
                     name=task_name,
                     publisher=str(task.get("Author") or "").strip(),
                     install_location=task_path,
-                    uninstall_command=f'Disable-ScheduledTask -TaskName "{task_name}" -TaskPath "{task_path}"',
+                    uninstall_command=(
+                        f"Disable-ScheduledTask -TaskName {ps_quote(task_name)} -TaskPath {ps_quote(task_path)}"
+                    ),
                     source="Scheduled Task",
                     app_type="Scheduled Task",
                     consistency_status=str(task.get("State") or "").strip(),
@@ -1302,6 +1305,11 @@ class ApplicationScanner:
                                     continue
                                 self.seen_apps.add(norm_name)
 
+                                # Windows hides its own Uninstall button for these.
+                                uninstall_command = self._get_registry_value(subkey, "UninstallString")
+                                if self._get_registry_value(subkey, "NoRemove") == "1":
+                                    uninstall_command = ""
+
                                 # Build full registry path
                                 hive_name = "HKEY_LOCAL_MACHINE" if hive == winreg.HKEY_LOCAL_MACHINE else "HKEY_CURRENT_USER"
                                 full_reg_path = f"{hive_name}\\{path}\\{subkey_name}"
@@ -1322,7 +1330,7 @@ class ApplicationScanner:
                                     ),
                                     install_location=self._get_registry_value(subkey, "InstallLocation"),
                                     uninstall_registry_key=full_reg_path,
-                                    uninstall_command=self._get_registry_value(subkey, "UninstallString"),
+                                    uninstall_command=uninstall_command,
                                     estimated_size=self._format_size(size_kb),
                                     source=source_name,
                                     architecture=arch,

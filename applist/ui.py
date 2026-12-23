@@ -2,6 +2,7 @@
 
 import os
 import subprocess
+import tempfile
 import threading
 import webbrowser
 import json
@@ -14,13 +15,12 @@ from typing import Optional, Dict, List, Any
 import customtkinter as ctk
 
 from . import APP_NAME, APP_VERSION, APP_SUBTITLE
+from .commands import launchable_uninstall
 from .constants import (
     COLORS,
     TYPE_FILTERS,
     SOURCE_FILTERS,
     UPGRADE_FILTERS,
-    split_windows_command_line,
-    is_shell_host_command,
 )
 from .models import Application, ScanDiagnostic
 from .scanner import ApplicationScanner
@@ -44,6 +44,15 @@ from .exports import (
 
 PAGE_SIZE = 500
 FILTER_DEBOUNCE_MS = 150
+UNINSTALL_POLL_MS = 500
+# Exit codes from Windows Installer. A Store removal ends with 0 or 1.
+UNINSTALL_RESULTS = {
+    0: "{name} was uninstalled. Scan again to update the list.",
+    1602: "You cancelled uninstalling {name}.",
+    1605: "{name} was already gone. Scan again to update the list.",
+    1641: "{name} was uninstalled. Windows is restarting to finish.",
+    3010: "{name} was uninstalled. Restart Windows to finish.",
+}
 
 
 def get_page_bounds(total_rows: int, current_page: int, page_size: int = PAGE_SIZE):
@@ -1557,7 +1566,8 @@ class AppListWindow(ctk.CTk):
             count = write_powershell_export(self.filtered_apps, filepath, redacted=self.redact_exports_var.get())
             self._update_status(f"Exported {count} install commands to PS1.")
             messagebox.showinfo("Export Complete",
-                f"Exported {count} install commands to:\n{filepath}")
+                f"Exported {count} install commands to:\n{filepath}\n\n"
+                "It's a dry run until you add -Run.")
         except (OSError, ValueError) as e:
             self._update_status("PowerShell export failed.")
             messagebox.showerror("Export Error", f"Failed to export:\n{e}")
@@ -1576,11 +1586,11 @@ class AppListWindow(ctk.CTk):
             return
         try:
             count = write_removal_script_export(self.filtered_apps, filepath, redacted=self.redact_exports_var.get())
-            self._update_status(f"Exported {count} removal commands to PS1 (dry-run).")
+            self._update_status(f"Exported {count} removal commands to PS1 (dry run).")
             messagebox.showinfo("Export Complete",
                 f"Exported {count} removal/disable commands to:\n{filepath}\n\n"
-                "The script is a DRY RUN by default — review it, then set "
-                "$DryRun = $false to arm it.")
+                "It's a dry run until you add -Run. Package manager steps also need "
+                "-AllowPackageManagers. Lines marked REVIEW never run.")
         except (OSError, ValueError) as e:
             self._update_status("Removal export failed.")
             messagebox.showerror("Export Error", f"Failed to export:\n{e}")
@@ -1612,7 +1622,8 @@ class AppListWindow(ctk.CTk):
             messagebox.showinfo(
                 "Export Complete",
                 f"Successfully exported restore bundle to:\n{filepath}\n\n"
-                "Review unmatched-skipped.md and restore-commands.ps1 before reinstalling.",
+                "Read unmatched-skipped.md and restore-commands.ps1 before reinstalling. "
+                "The script is a dry run until you add -Run.",
             )
         except (OSError, TypeError, ValueError) as e:
             self._update_status("Restore bundle export failed.")
@@ -1634,33 +1645,65 @@ class AppListWindow(ctk.CTk):
         app = self._get_selected_app()
         if not app:
             return
-        uninstall_str = app.uninstall_command or app.uninstall_registry_key
-        if not uninstall_str:
-            messagebox.showwarning("No Uninstall", f"No uninstall information available for {app.name}.")
+        command = launchable_uninstall(app)
+        if not command:
+            self._review_uninstall(app)
             return
-        response = messagebox.askyesno("Confirm Uninstall",
-            f"Are you sure you want to uninstall {app.name}?\n\nCommand:\n{uninstall_str}")
-        if not response:
+        if not messagebox.askyesno(
+            "Confirm Uninstall",
+            f"Uninstall {app.name}?\n\nAppList will run:\n{subprocess.list2cmdline(command)}",
+        ):
             return
+        # A file, because a full pipe would leave the command waiting forever.
+        errors = tempfile.TemporaryFile()
         try:
-            if app.app_type == "Store App" and uninstall_str.startswith("Remove-AppxPackage "):
-                package_name = uninstall_str[len("Remove-AppxPackage "):].strip()
-                command = ["powershell", "-NoProfile", "-Command",
-                           "Remove-AppxPackage -Package $args[0]", package_name]
-            else:
-                command = split_windows_command_line(uninstall_str)
-                if not command:
-                    raise ValueError("No executable found in uninstall command.")
-                if is_shell_host_command(command[0]):
-                    raise ValueError(
-                        "Shell-based uninstall commands are not executed automatically. "
-                        "Copy the uninstall command and review it before running manually.")
-            subprocess.Popen(command, shell=False, creationflags=subprocess.CREATE_NO_WINDOW)
-            self._update_status(f"Uninstall command launched for {app.name}.")
-            messagebox.showinfo("Uninstall",
-                f"Uninstall command for {app.name} executed.\nPlease complete the uninstall wizard.")
-        except (OSError, ValueError, subprocess.SubprocessError) as e:
-            messagebox.showerror("Uninstall Error", f"Failed to execute uninstall:\n{e}")
+            process = subprocess.Popen(
+                command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=errors,
+                creationflags=subprocess.CREATE_NO_WINDOW,
+            )
+        except OSError as e:
+            errors.close()
+            messagebox.showerror("Uninstall Error", f"Couldn't start the uninstall:\n{e}")
+            return
+        self._update_status(f"Uninstalling {app.name}...")
+        self._watch_uninstall(app.name, process, errors)
+
+    def _watch_uninstall(self, name: str, process, errors):
+        code = process.poll()
+        if code is None:
+            self.after(UNINSTALL_POLL_MS, self._watch_uninstall, name, process, errors)
+            return
+        with errors:
+            errors.seek(0)
+            details = errors.read().decode("oem", errors="replace").strip()
+        if code in UNINSTALL_RESULTS:
+            self._update_status(UNINSTALL_RESULTS[code].format(name=name))
+            return
+        self._update_status(f"{name} wasn't uninstalled.")
+        messagebox.showerror(
+            "Uninstall Error",
+            f"{name} wasn't uninstalled (exit code {code})." + (f"\n\n{details[:1500]}" if details else ""),
+        )
+
+    def _review_uninstall(self, app: Application):
+        """Show a recorded command for review. AppList never runs these itself."""
+        if not app.uninstall_command or app.app_type == "Startup":
+            messagebox.showwarning("No Uninstall", f"Windows has no uninstall command for {app.name}.")
+            return
+        self._copy_to_clipboard(app.uninstall_command, "Uninstall command")
+        if app.app_type in {"Service", "Scheduled Task", "Provisioned Package", "Store App"}:
+            messagebox.showinfo(
+                "Review Uninstall Command",
+                f"This command is on your clipboard:\n\n{app.uninstall_command}\n\n"
+                "Check it, then paste it into PowerShell opened as administrator.",
+            )
+        elif messagebox.askyesno(
+            "Review Uninstall Command",
+            f"{app.name} has its own uninstall command. AppList doesn't run those, "
+            f"so it's on your clipboard to check:\n\n{app.uninstall_command}\n\n"
+            "Open Installed apps in Windows Settings to uninstall it there?",
+        ):
+            os.startfile("ms-settings:appsfeatures")
 
     def _show_context_menu(self, event):
         item = self.tree.identify_row(event.y)
@@ -1677,17 +1720,27 @@ class AppListWindow(ctk.CTk):
             return
         has_location = bool(app.install_location and os.path.exists(app.install_location))
         has_registry = bool(app.uninstall_registry_key)
-        has_uninstall = bool(app.uninstall_command)
+        # A startup row records what it starts, which isn't an uninstall command.
+        is_startup = app.app_type == "Startup"
+        has_uninstall = bool(app.uninstall_command) and not is_startup
         has_hash = bool(app.sha256_hash)
         has_virustotal = bool(app.virustotal_url)
         self.context_menu.entryconfig(1, state="normal" if app.install_location else "disabled")
         self.context_menu.entryconfig(2, state="normal" if has_registry else "disabled")
-        self.context_menu.entryconfig(3, state="normal" if has_uninstall else "disabled")
+        self.context_menu.entryconfig(
+            3,
+            label="Copy Startup Command" if is_startup else "Copy Uninstall Command",
+            state="normal" if app.uninstall_command else "disabled",
+        )
         self.context_menu.entryconfig(4, state="normal" if has_hash else "disabled")
         self.context_menu.entryconfig(6, state="normal" if has_location else "disabled")
         self.context_menu.entryconfig(7, state="normal" if has_registry else "disabled")
         self.context_menu.entryconfig(9, state="normal" if has_virustotal else "disabled")
-        self.context_menu.entryconfig(11, state="normal" if has_uninstall else "disabled")
+        self.context_menu.entryconfig(
+            11,
+            label="Uninstall" if launchable_uninstall(app) or not has_uninstall else "Review Uninstall Command",
+            state="normal" if has_uninstall else "disabled",
+        )
 
     def _get_selected_app(self) -> Optional[Application]:
         selection = self.tree.selection()
@@ -1734,7 +1787,8 @@ class AppListWindow(ctk.CTk):
     def _copy_uninstall(self):
         app = self._get_selected_app()
         if app and app.uninstall_command:
-            self._copy_to_clipboard(app.uninstall_command, "Uninstall command")
+            label = "Startup command" if app.app_type == "Startup" else "Uninstall command"
+            self._copy_to_clipboard(app.uninstall_command, label)
         else:
             messagebox.showinfo("Not Available", "No uninstall command available for this application.")
 
