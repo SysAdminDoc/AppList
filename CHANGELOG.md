@@ -6,6 +6,8 @@ All notable changes to AppList will be documented in this file.
 
 ### Added
 - "Compare with File" in the Tools menu compares your scan with a saved AppList JSON export, or two exports with each other, so you can compare two PCs.
+- AppList keeps a scan ledger of your last 50 scans in `%APPDATA%\AppList\scan-ledger.json`. For every source it has the start and end time, how many rows came back, which programs were asked, how they ended, and why anything is missing. Scan Diagnostics shows it and saves it as text or JSON.
+- Scan Diagnostics points out a source that found less than half of what it did the last time it worked.
 - `--compliance` takes a JSON policy that can ask for a publisher, a lowest and highest version, a source, a scope and an architecture. The report gives the matching install and the reason for every pass and fail.
 - winget packages that no other source lists get a row of their own on every PC. That used to need the `Microsoft.WinGet.Client` module.
 - `--exact-versions` makes Winget and restore bundle exports ask for the versions you had. Without it winget installs the newest ones, as before.

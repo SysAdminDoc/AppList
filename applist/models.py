@@ -107,15 +107,24 @@ def application_identity(record: Mapping[str, Any]) -> str:
 
 @dataclass
 class ScanDiagnostic:
-    """Per-source scan status for partial-failure reporting."""
+    """What one source or later step of a scan did, and how much of its scope that covers."""
     source: str
     status: str
     row_count: int = 0
     duration_seconds: float = 0.0
     warnings: List[str] = field(default_factory=list)
+    key: str = ""  # the source's name on the command line, or the step's own
+    scope: str = ""  # whose software it looks at
+    started: str = ""  # UTC, like ended. Both empty when it never ran
+    ended: str = ""
+    coverage_reason: str = ""  # why its rows are, or aren't, everything in its scope
+    commands: List[Dict[str, object]] = field(default_factory=list)  # programs it ran, without their arguments
 
     def to_dict(self) -> Dict[str, object]:
         return asdict(self)
+
+
+SCAN_CANCELLED = "The scan was cancelled"
 
 
 @dataclass
@@ -125,10 +134,18 @@ class ScanResult:
     diagnostics: List[ScanDiagnostic]
     problem: str = ""  # "The scan was cancelled", or "" when every source got its turn
     finished: datetime = field(default_factory=datetime.now)
+    started: str = ""  # UTC, like ended
+    ended: str = ""
 
     @property
     def complete(self) -> bool:
         return not self.problem
+
+    @property
+    def status(self) -> str:
+        if self.complete:
+            return "complete"
+        return "cancelled" if self.problem == SCAN_CANCELLED else "failed"
 
 
 @dataclass

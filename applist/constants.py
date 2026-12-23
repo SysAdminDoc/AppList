@@ -64,6 +64,36 @@ SCAN_SOURCES = {
     "winget": "winget",
 }
 CANONICAL_SCAN_SOURCES = set(SCAN_SOURCES)
+# Every step of a scan, with what runs after the sources.
+SCAN_STEPS = {
+    **SCAN_SOURCES,
+    "last_used": "Last-used activity",
+    "hashing": "Executable hashing",
+    "sizes": "Directory size measurement",
+}
+_PC, _USER, _BOTH = "This PC", "This user", "This PC and this user"
+SCAN_SCOPES = {
+    "registry": _BOTH,
+    "store": _USER,
+    "program_files": _BOTH,
+    "chocolatey": _PC,
+    "scoop": _USER,
+    "pip": "The first Python found",
+    "startup": _BOTH,
+    "portable": _BOTH,
+    "drivers": _PC,
+    "features": _PC,
+    "wsl": _USER,
+    "services": _PC,
+    "scheduled_tasks": _PC,
+    "provisioned": _PC,
+    "winget": _BOTH,
+    "last_used": _BOTH,
+    "hashing": _BOTH,
+    "sizes": _BOTH,
+}
+# What Windows only answers for an administrator.
+ADMIN_ONLY_SOURCES = {"features", "provisioned"}
 
 SCAN_SOURCE_ALIASES = {
     "all": CANONICAL_SCAN_SOURCES,

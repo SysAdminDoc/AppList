@@ -26,6 +26,7 @@ from .constants import (
     SOURCE_FILTERS,
     UPGRADE_FILTERS,
 )
+from .ledger import add_to_ledger, build_record, clean_warnings, describe_record, read_ledger, write_ledger
 from .models import Application, ScanDiagnostic, ScanResult
 from .scanner import ApplicationScanner, keep_known_winget_ids
 from .exports import (
@@ -270,6 +271,8 @@ class AppListWindow(ctk.CTk):
         self.applications: List[Application] = []
         self.filtered_apps: List[Application] = []
         self.scan_diagnostics: List[ScanDiagnostic] = []
+        self.ledger_problem = ""  # why the last scan isn't in the scan ledger
+        self.report_scans: List[Dict[str, Any]] = []  # recorded scans the open report can save as JSON
         self.tree_iid_to_index: Dict[str, int] = {}
         self.scan_thread = None
         self.shown_scan: Optional[ScanResult] = None
@@ -1981,23 +1984,27 @@ class AppListWindow(ctk.CTk):
         self._show_report("Before vs After", write_diff_report(diff), "AppList_Comparison")
 
     def _show_diagnostics(self):
-        lines = []
-        for d in self.scan_diagnostics:
-            status_icon = {"ok": "✓", "skipped": "—", "cancelled": "—", "warning": "⚠", "failed": "✗"}.get(d.status, "?")
-            line = f"{status_icon} {d.source}: {d.status}"
-            if d.row_count:
-                line += f" ({d.row_count} rows)"
-            if d.duration_seconds:
-                line += f" [{d.duration_seconds:.3f}s]"
-            lines.append(line)
-            for w in d.warnings:
-                lines.append(f"    {w}")
-        self._show_report("Scan Diagnostics", "\n".join(lines) + "\n", "AppList_Diagnostics")
+        """Show what the scan in the table covered, from the scan ledger when it's in there."""
+        record = build_record(self.shown_scan)
+        try:
+            scans = read_ledger()
+        except (OSError, ValueError):
+            scans = []
+        # The ledger's copy also knows when each source last worked.
+        saved = next((scan for scan in reversed(scans) if scan.get("ended") == record["ended"]), None)
+        if saved is None:
+            scans = [*scans, record]
+        text = describe_record(saved or record) + "\n"
+        if self.ledger_problem:
+            text += f"The scan ledger couldn't be saved: {self.ledger_problem}\n"
+        text += f"Save this as JSON to export the ledger. Scans in it: {len(scans)}\n"
+        self._show_report("Scan Diagnostics", text, "AppList_Diagnostics", scans)
 
-    def _show_report(self, title: str, text: str, file_stem: str):
+    def _show_report(self, title: str, text: str, file_stem: str, scans: Optional[List[Dict[str, Any]]] = None):
         """Open a report over the table. It stays until it's closed or the filters change."""
         self.report_title.configure(text=title)
         self.report_file_stem = file_stem
+        self.report_scans = scans or []
         self.report_text.configure(state="normal")
         self.report_text.delete("1.0", "end")
         self.report_text.insert("1.0", text)
@@ -2013,21 +2020,31 @@ class AppListWindow(ctk.CTk):
         self._copy_to_clipboard(self.report_text.get("1.0", "end-1c"), "Report")
 
     def _save_report(self):
+        kinds = [("Text Files", "*.txt"), *([("JSON Files", "*.json")] if self.report_scans else []), ("All Files", "*.*")]
         filepath = filedialog.asksaveasfilename(
-            defaultextension=".txt", filetypes=[("Text Files", "*.txt"), ("All Files", "*.*")],
+            defaultextension=".txt", filetypes=kinds,
             initialfile=export_filename(self.report_file_stem, ".txt", None), title="Save Report",
         )
         if not filepath:
             return
         try:
-            with open(filepath, "w", encoding="utf-8") as f:
-                f.write(self.report_text.get("1.0", "end-1c"))
+            if self.report_scans and filepath.lower().endswith(".json"):
+                write_ledger(self.report_scans, filepath)
+            else:
+                with open(filepath, "w", encoding="utf-8") as f:
+                    f.write(self.report_text.get("1.0", "end-1c"))
             self._update_status(f"Report saved to {filepath}.")
         except OSError as e:
             self._update_status("The report wasn't saved.")
             messagebox.showerror("Save Error", f"Failed to save the report:\n{e}")
 
     def _save_scan_log(self, result: ScanResult):
+        """Add the scan to the ledger, and leave its own log beside it."""
+        self.ledger_problem = ""
+        try:
+            add_to_ledger(result)
+        except OSError as e:
+            self.ledger_problem = str(e)
         try:
             appdata = os.environ.get("APPDATA", "")
             if not appdata:
@@ -2039,7 +2056,7 @@ class AppListWindow(ctk.CTk):
                 "generated": result.finished.isoformat(),
                 "complete": result.complete,
                 "application_count": len(result.applications),
-                "diagnostics": [d.to_dict() for d in result.diagnostics],
+                "diagnostics": [{**d.to_dict(), "warnings": clean_warnings(d.warnings)} for d in result.diagnostics],
             }
             with open(log_path, "w", encoding="utf-8") as f:
                 json.dump(log_data, f, indent=2, ensure_ascii=False)

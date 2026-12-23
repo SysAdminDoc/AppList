@@ -7,9 +7,19 @@ import unittest
 from contextlib import redirect_stdout
 from io import StringIO
 from pathlib import Path
+from unittest import mock
 
 from applist.cli import build_cli_parser, run_cli
 from applist.constants import SCAN_SOURCES, parse_include_sources
+
+
+def setUpModule():
+    """Every scan goes into the scan ledger. Keep these ones out of the real one."""
+    folder = tempfile.TemporaryDirectory()
+    unittest.addModuleCleanup(folder.cleanup)
+    patcher = mock.patch.dict("os.environ", APPDATA=folder.name)
+    patcher.start()
+    unittest.addModuleCleanup(patcher.stop)
 
 
 class CliTests(unittest.TestCase):

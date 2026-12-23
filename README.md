@@ -26,7 +26,7 @@ A Windows application inventory tool for scanning, cataloging, comparing, and ex
 - Winget package IDs, updates and pins, matched to each program by its uninstall key or Store package rather than its name
 - Last-used dates from UserAssist and Windows Prefetch, each marked with the one it came from
 - SHA-256 hashing of discovered executables with cached VirusTotal report links
-- Per-source scan diagnostics for skipped, warning, and failed inventory phases
+- Diagnostics for every source, with how long it took, how many rows it found and why anything is missing
 - Centralized command execution with cancellation, timeouts, encoding fallbacks, bounded stderr, and accurate scan-stage progress
 - Package-manager consistency audit for Chocolatey/Scoop rows without local app evidence
 - Startup-item scanner for registry Run keys and Startup folders, with High/Low impact rating
@@ -64,7 +64,8 @@ A Windows application inventory tool for scanning, cataloging, comparing, and ex
 - Group-by dropdown for Source, Publisher, Install Year, and Drive
 - Column chooser with persistent layout saved to AppData
 - Baselines that hold the whole scan, whatever the filters show, and a comparison report you can copy or save
-- Diagnostics panel with durable scan log
+- A diagnostics panel you can copy, or save as text or JSON
+- A scan ledger with your last 50 scans, so you can see when a source last worked
 
 ### Export Options
 - TXT report
@@ -259,6 +260,7 @@ Many programs record their own uninstall command. Another program could have cha
 - Reads UserAssist (what you started from the desktop, taskbar or Start menu) and, with administrator rights, Prefetch for last-used dates. A launch only counts when it can belong to one app
 - An empty last-used date means Windows has no record that fits the app. It doesn't mean nobody uses it. Services, background programs and anything another program starts often have no date
 - Caches executable SHA-256 hashes in `%APPDATA%\AppList\wingetlist-sha-cache.json`
+- Records every scan, from the window or the command line, in `%APPDATA%\AppList\scan-ledger.json`. It lists the programs a scan ran, never their full command lines, and hides passwords, tokens and your account name in error messages. The file stays on your PC
 - Reads packages from `winget list --details`, whatever language Windows is set to. A winget older than 1.28.190 can't say where a program is installed, so AppList asks the `Microsoft.WinGet.Client` module or the plain list, and every match is then a name match
 - JSON, TXT, Markdown, CSV, and HTML exports include package-manager consistency status
 - JSON, TXT, Markdown, and HTML exports include scan diagnostics when an inventory source is skipped or degraded

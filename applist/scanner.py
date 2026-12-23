@@ -19,13 +19,17 @@ from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
 from . import winget
 from .fileinfo import known_folder, read_version_info
-from .models import Application, ScanDiagnostic, ScanResult
+from .ledger import exit_code_text, hide_secrets, is_administrator, utc_stamp
+from .models import SCAN_CANCELLED, Application, ScanDiagnostic, ScanResult
 from .commands import NOT_A_PACKAGE, appx_family_name, ps_quote, system_path, winget_id_source, winget_source
 from .services import read_service_states, resolve_text
 from .constants import (
+    ADMIN_ONLY_SOURCES,
     REGISTRY_PATHS,
     ROW_SOURCES,
+    SCAN_SCOPES,
     SCAN_SOURCES,
+    SCAN_STEPS,
     OEM_BLOATWARE_PUBLISHERS,
     OEM_BLOATWARE_NAME_PATTERNS,
     STORE_ARCHITECTURES,
@@ -70,6 +74,9 @@ COMMAND_POLL_SECONDS = 0.05
 _GUID = re.compile(r"\{[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\}", re.IGNORECASE)
 _PROGRAM_PATH = re.compile(r'[a-z]:\\[^":<>|*?]+?\.(?:exe|dll|cmd|bat|msi|ps1|vbs|js)\b', re.IGNORECASE)
 _COLOR_CODES = re.compile(r"\x1b\[[0-9;]*m")  # PowerShell 7 colors its errors
+# Where PowerShell starts to repeat the script that failed: "At line:1 char:66", in any language.
+_SCRIPT_POSITION = re.compile(r"^(?:[^:\n]{2,60}: ?\d+[^:\n]*: ?\d+|\+ .*)\s*$", re.MULTILINE)
+_ERROR_TEXT_LENGTH = 500
 
 
 # Windows' own tools only ever start from System32.
@@ -112,6 +119,32 @@ class ScanCommandCancelled(subprocess.SubprocessError):
     """Raised when a collector command is stopped by the user."""
 
 
+class ScanCommandTimeout(subprocess.TimeoutExpired):
+    """Raised when a collector command takes too long.
+
+    The usual message has the whole command in it, script and all.
+    """
+
+    def __init__(self, label: str, command: List[str], timeout: float):
+        super().__init__(command, timeout)
+        self.label = label
+
+    def __str__(self) -> str:
+        return f"{self.label} took longer than {self.timeout:g} seconds"
+
+
+def describe_failure(label: str, result: subprocess.CompletedProcess) -> str:
+    """Say in one line how a program failed, without the script PowerShell repeats after an error."""
+    said = _SCRIPT_POSITION.split(_COLOR_CODES.sub("", result.stderr or "").strip(), maxsplit=1)[0]
+    output = (result.stdout or "").strip()
+    if not said.strip() and not output.startswith(("[", "{")):
+        said = output  # wsl and pnputil explain themselves there.
+    said = " ".join(said.split())[:_ERROR_TEXT_LENGTH]
+    return f"{label} exited with code {exit_code_text(result.returncode)}" + (
+        f": {said}" if said else " and didn't say why"
+    )
+
+
 def unpack_guid(packed: str) -> str:
     """Return the GUID behind the 32 hex digits Windows Installer writes in its own order."""
     if not re.fullmatch(r"[0-9A-Fa-f]{32}", packed):
@@ -152,6 +185,7 @@ def keep_known_winget_ids(result: ScanResult, previous: Optional[ScanResult]) ->
     result.applications.extend(rows)
     if kept or rows:
         diagnostic.status = "warning"
+        diagnostic.coverage_reason = "winget listed no packages"
         what = [f"{kept} winget IDs"] if kept else []
         what += [f"{len(rows)} programs that only winget lists"] if rows else []
         diagnostic.warnings.append(
@@ -167,12 +201,7 @@ class ApplicationScanner:
     cancel that arrives before the scan thread starts still counts.
     """
 
-    SCAN_STAGES = (
-        *SCAN_SOURCES.values(),
-        "Last-used activity",
-        "Executable hashing",
-        "Directory size measurement",
-    )
+    SCAN_STAGES = tuple(SCAN_STEPS.values())
 
     def __init__(self, progress_callback=None, status_callback=None):
         self.progress_callback = progress_callback
@@ -205,9 +234,15 @@ class ApplicationScanner:
             self.status_callback(status)
 
     def _log_warning(self, message: str):
+        message = hide_secrets(message)
         if self._active_diagnostic is not None:
             self._active_diagnostic.warnings.append(message)
         print(f"Warning: {message}", file=sys.stderr)
+
+    def _note_coverage(self, reason: str):
+        """Say why the current source has less than everything, when it knows better than the default."""
+        if self._active_diagnostic is not None:
+            self._active_diagnostic.coverage_reason = reason
 
     @staticmethod
     def _decode_command_output(value) -> str:
@@ -250,9 +285,18 @@ class ApplicationScanner:
 
         arguments = [str(argument) for argument in command]
         executable = arguments[0] if os.path.isabs(arguments[0]) else find_program(arguments[0])
+        program = os.path.splitext(os.path.basename(arguments[0]))[0]
+        # Never the arguments: they can hold a whole script, and paths with the account's name.
+        entry = {
+            "program": program, "outcome": "not found", "return_code": None,
+            "duration_seconds": 0.0, "timeout_seconds": timeout,
+        }
+        if self._active_diagnostic is not None:
+            self._active_diagnostic.commands.append(entry)
         if not executable or not os.path.exists(executable):
-            raise FileNotFoundError(f"Executable not found: {arguments[0]}")
+            raise FileNotFoundError(f"{program} isn't on this PC")
         arguments[0] = executable
+        entry["outcome"] = "didn't start"
 
         stdout_buffer = bytearray()
         stderr_buffer = bytearray()
@@ -320,11 +364,14 @@ class ApplicationScanner:
                 process.stdout.close()
             if process.stderr is not None:
                 process.stderr.close()
+            entry["duration_seconds"] = round(monotonic() - started, 3)
+            entry["outcome"] = "cancelled" if cancelled else "timed out" if timed_out else "finished"
 
         if cancelled:
-            raise ScanCommandCancelled(f"Scan cancelled while running {arguments[0]}")
+            raise ScanCommandCancelled(f"Scan cancelled while running {program}")
         if timed_out:
-            raise subprocess.TimeoutExpired(arguments, timeout)
+            raise ScanCommandTimeout(label or program, arguments, timeout)
+        entry["return_code"] = process.returncode
 
         result = subprocess.CompletedProcess(
             arguments,
@@ -333,11 +380,8 @@ class ApplicationScanner:
             self._decode_command_output(bytes(stderr_buffer)),
         )
         if result.returncode != 0:
-            detail = _COLOR_CODES.sub("", result.stderr or "").strip() or "no stderr output"
             if warn:
-                self._log_warning(
-                    f"{label or arguments[0]} exited with code {result.returncode}: {detail}"
-                )
+                self._log_warning(describe_failure(label or program, result))
             if check:
                 raise subprocess.CalledProcessError(
                     result.returncode,
@@ -368,16 +412,30 @@ class ApplicationScanner:
         self._scan_stage_index += 1
         return f"Phase {self._scan_stage_index}/{self._scan_stage_total}: {label}"
 
-    def _record_skipped_source(self, source: str):
-        self.scan_diagnostics.append(ScanDiagnostic(source=source, status="skipped"))
-
-    def _run_diagnostic_step(
-        self,
-        source: str,
-        scanner: Callable[[], List[Application]],
-    ) -> List[Application]:
-        diagnostic = ScanDiagnostic(source=source, status="running")
+    def _add_diagnostic(self, key: str, status: str, coverage_reason: str = "") -> ScanDiagnostic:
+        diagnostic = ScanDiagnostic(
+            SCAN_STEPS[key], status, key=key, scope=SCAN_SCOPES[key], coverage_reason=coverage_reason
+        )
         self.scan_diagnostics.append(diagnostic)
+        return diagnostic
+
+    @staticmethod
+    def _coverage_reason(diagnostic: ScanDiagnostic) -> str:
+        if diagnostic.status == "cancelled":
+            return "The scan was cancelled partway through it"
+        if diagnostic.status == "failed":
+            return "An error stopped it"
+        if diagnostic.key in ADMIN_ONLY_SOURCES and not diagnostic.row_count and not is_administrator():
+            return "It needs administrator rights"
+        if any(command["outcome"] == "timed out" for command in diagnostic.commands):
+            return "A program it asked took too long"
+        if diagnostic.warnings:
+            return "Part of it couldn't be read" if diagnostic.row_count else "Nothing could be read from it"
+        return "Read without problems"
+
+    def _run_diagnostic_step(self, key: str, scanner: Callable[[], List[Application]]) -> List[Application]:
+        diagnostic = self._add_diagnostic(key, "running")
+        diagnostic.started = utc_stamp()
         previous_diagnostic = self._active_diagnostic
         self._active_diagnostic = diagnostic
         started = monotonic()
@@ -385,10 +443,15 @@ class ApplicationScanner:
             rows = scanner()
         except Exception as e:
             diagnostic.status = "failed"
-            diagnostic.warnings.append(str(e))
-            print(f"Warning: {source} scan failed: {e}", file=sys.stderr)
+            message = hide_secrets(str(e))
+            diagnostic.warnings.append(message)
+            print(f"Warning: {diagnostic.source} scan failed: {message}", file=sys.stderr)
             rows = []
+        except BaseException:  # Ctrl+C on the command line
+            diagnostic.status = "cancelled"
+            raise
         finally:
+            diagnostic.ended = utc_stamp()
             diagnostic.duration_seconds = round(monotonic() - started, 3)
             self._active_diagnostic = previous_diagnostic
 
@@ -397,6 +460,8 @@ class ApplicationScanner:
             diagnostic.status = "cancelled"
         elif diagnostic.status == "running":
             diagnostic.status = "warning" if diagnostic.warnings else "ok"
+        if not diagnostic.coverage_reason or diagnostic.status == "cancelled":
+            diagnostic.coverage_reason = self._coverage_reason(diagnostic)
         return rows
 
     def _normalize_name(self, name: str) -> str:
@@ -595,9 +660,8 @@ class ApplicationScanner:
                     source="Windows Feature",
                     app_type="Windows Feature",
                 ))
-        except (FileNotFoundError, subprocess.TimeoutExpired, subprocess.SubprocessError,
-                json.JSONDecodeError, OSError):
-            pass
+        except (subprocess.SubprocessError, json.JSONDecodeError, OSError) as e:
+            self._log_warning(f"Windows features couldn't be listed: {e}")
         return apps
 
     def scan_drivers(self) -> List[Application]:
@@ -658,8 +722,8 @@ class ApplicationScanner:
                         source="Driver",
                         app_type="Driver",
                     ))
-        except (FileNotFoundError, subprocess.TimeoutExpired, subprocess.SubprocessError, OSError):
-            pass
+        except (subprocess.SubprocessError, OSError) as e:
+            self._log_warning(f"Drivers couldn't be listed: {e}")
         return apps
 
     def scan_wsl_distros(self) -> List[Application]:
@@ -702,8 +766,10 @@ class ApplicationScanner:
                     app_type="WSL Distro",
                     consistency_status=state,
                 ))
-        except (FileNotFoundError, subprocess.TimeoutExpired, subprocess.SubprocessError, OSError):
-            pass
+        except FileNotFoundError:
+            self._note_coverage("WSL isn't on this PC")
+        except (subprocess.SubprocessError, OSError) as e:
+            self._log_warning(f"WSL distributions couldn't be listed: {e}")
         return apps
 
     def scan_services(self) -> List[Application]:
@@ -1742,8 +1808,8 @@ class ApplicationScanner:
             os.environ.get("ProgramData", r"C:\ProgramData"), "chocolatey", "lib"
         )
         if not os.path.isdir(choco_lib):
+            self._note_coverage("Chocolatey isn't on this PC")
             return apps
-
 
         try:
             pkg_dirs = [d for d in os.listdir(choco_lib) if os.path.isdir(os.path.join(choco_lib, d))]
@@ -1816,8 +1882,8 @@ class ApplicationScanner:
             scoop_apps = os.path.join(scoop_env, "apps")
 
         if not os.path.isdir(scoop_apps):
+            self._note_coverage("Scoop isn't set up for this user")
             return apps
-
 
         try:
             app_dirs = [d for d in os.listdir(scoop_apps)
@@ -1894,6 +1960,7 @@ class ApplicationScanner:
         interpreter = self._find_pip_interpreter()
         if interpreter is None:
             self._log_warning("pip scan skipped: no Python interpreter found (frozen build)")
+            self._note_coverage("Python isn't on this PC")
             return apps
 
         try:
@@ -1956,6 +2023,7 @@ class ApplicationScanner:
                 "winget isn't on this PC, so programs have no package IDs or update information. "
                 "Install App Installer from the Microsoft Store, then scan again."
             )
+            self._note_coverage("winget isn't on this PC")
             return None
         except ScanCommandCancelled:
             return None
@@ -2167,13 +2235,13 @@ class ApplicationScanner:
 
     def scan(self, *args, **kwargs) -> ScanResult:
         """Run scan_all, keeping what it found even when it's cancelled or fails."""
-        problem = ""
+        problem, started = "", utc_stamp()
         try:
             self.scan_all(*args, **kwargs)
         except Exception as e:
-            problem = f"The scan failed: {e}"
+            problem = hide_secrets(f"The scan failed: {e}")
         if self._cancelled:
-            problem = "The scan was cancelled"
+            problem = SCAN_CANCELLED
         diagnostics = self.scan_diagnostics
         if problem:
             diagnostics = [
@@ -2185,7 +2253,7 @@ class ApplicationScanner:
                 ),
                 *diagnostics,
             ]
-        return ScanResult(self.applications, diagnostics, problem)
+        return ScanResult(self.applications, diagnostics, problem, started=started, ended=utc_stamp())
 
     def scan_all(
         self,
@@ -2208,24 +2276,25 @@ class ApplicationScanner:
             return include_sources is None or source in include_sources
 
         def run_stage(
-            enabled: bool, source: str, label: str, step: Callable[[], List[Application]]
+            enabled: bool, key: str, label: str, step: Callable[[], List[Application]],
+            left_out: str = "It was left out of this scan",
         ) -> List[Application]:
             stage_status = self._next_stage(label)
             if self._cancelled:
                 # List what a cancelled scan never got to.
-                self.scan_diagnostics.append(ScanDiagnostic(source=source, status="cancelled"))
+                self._add_diagnostic(key, "cancelled", "The scan was cancelled before it got here")
                 return []
             self._update_progress()
             if not enabled:
                 self._update_status(f"{stage_status} (skipped)")
-                self._record_skipped_source(source)
+                self._add_diagnostic(key, "skipped", left_out)
                 return []
             # Each collector owns its own duplicate namespace. Keeping
             # this set global caused a source scanned earlier to hide a
             # same-name application from a later source.
             self.seen_apps = set()
             self._update_status(stage_status)
-            return self._run_diagnostic_step(source, step)
+            return self._run_diagnostic_step(key, step)
 
         for source_key, label, scanner in (
             ("registry", "Scanning Windows Registry...", self.scan_registry),
@@ -2243,9 +2312,7 @@ class ApplicationScanner:
             ("scheduled_tasks", "Scanning scheduled tasks...", self.scan_scheduled_tasks),
             ("provisioned", "Scanning provisioned packages...", self.scan_provisioned_packages),
         ):
-            self.applications.extend(
-                run_stage(source_enabled(source_key), SCAN_SOURCES[source_key], label, scanner)
-            )
+            self.applications.extend(run_stage(source_enabled(source_key), source_key, label, scanner))
 
         # Cross-reference with winget for package IDs and upgrade status
         def scan_winget_cross_reference() -> List[Application]:
@@ -2324,13 +2391,14 @@ class ApplicationScanner:
 
         run_stage(
             source_enabled("winget") and not skip_network,
-            SCAN_SOURCES["winget"], "Cross-referencing with winget...", scan_winget_cross_reference,
+            "winget", "Cross-referencing with winget...", scan_winget_cross_reference,
+            *(["Network lookups were turned off for this scan"] if source_enabled("winget") else []),
         )
         for app in self.applications:
             app.chocolatey_id = self._chocolatey_keys.get(app.uninstall_registry_key.casefold(), "")
-        run_stage(not skip_last_used, "Last-used activity", "Reading last-used activity...", scan_last_used)
-        run_stage(not skip_hashing, "Executable hashing", "Hashing executable files...", scan_virustotal_hashes)
-        run_stage(True, "Directory size measurement", "Measuring installed directory sizes...", measure_sizes)
+        run_stage(not skip_last_used, "last_used", "Reading last-used activity...", scan_last_used)
+        run_stage(not skip_hashing, "hashing", "Hashing executable files...", scan_virustotal_hashes)
+        run_stage(True, "sizes", "Measuring installed directory sizes...", measure_sizes)
         if self._cancelled:
             return self.applications
 

@@ -6,11 +6,13 @@ import json
 import sys
 from datetime import datetime
 from pathlib import Path
-from typing import List, Optional
+from typing import List, Optional, Tuple
 
 from . import APP_NAME, APP_VERSION
 from .constants import SCAN_SOURCES, parse_include_sources
 from .scanner import ApplicationScanner
+from .ledger import add_to_ledger, build_record, utc_stamp
+from .models import SCAN_CANCELLED, Application, ScanResult
 from .bundles import describe_coverage, validate_restore_bundle
 from .compliance import check_requirements, describe_report, read_requirements
 from .exports import (
@@ -118,6 +120,35 @@ def build_cli_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _scan(args, include_sources: set) -> Tuple[List[Application], ScanResult]:
+    """Run one scan and add it to the scan ledger, however it ends."""
+    def status(message: str):
+        print(message, file=sys.stderr)
+
+    scanner = ApplicationScanner(status_callback=status)
+    started, apps, problem = utc_stamp(), [], ""
+    try:
+        apps = scanner.scan_all(
+            include_sources=include_sources,
+            skip_network=args.skip_network,
+            skip_hashing=args.skip_hashing,
+            skip_last_used=args.skip_last_used,
+        )
+    except KeyboardInterrupt:
+        problem = SCAN_CANCELLED
+        raise
+    except Exception as e:
+        problem = f"The scan failed: {e}"
+        raise
+    finally:
+        result = ScanResult(apps, scanner.scan_diagnostics, problem, started=started, ended=utc_stamp())
+        try:
+            add_to_ledger(result)
+        except OSError as e:
+            print(f"Warning: this scan isn't in the scan ledger: {e}", file=sys.stderr)
+    return apps, result
+
+
 def run_cli(argv: List[str]) -> int:
     """Run AppList in headless CLI mode."""
     parser = build_cli_parser()
@@ -151,17 +182,13 @@ def run_cli(argv: List[str]) -> int:
             print(f"Can't use {ref_path}: {e}", file=sys.stderr)
             return 2
 
-        def status(message: str):
-            print(message, file=sys.stderr)
-
         try:
             include_sources = parse_include_sources(args.include)
         except ValueError as e:
             parser.error(str(e))
-        scanner = ApplicationScanner(status_callback=status)
-        apps = scanner.scan_all(include_sources=include_sources, skip_network=args.skip_network, skip_hashing=args.skip_hashing, skip_last_used=args.skip_last_used)
+        apps, scan = _scan(args, include_sources)
         report = check_requirements(requirements, apps)
-        report["failed_sources"] = [d.source for d in scanner.scan_diagnostics if d.status == "failed"]
+        report["failed_sources"] = [d.source for d in scan.diagnostics if d.status == "failed"]
         print(f"\n{describe_report(report)}")
         if report["failed_sources"]:
             print(f"\nCouldn't scan {', '.join(report['failed_sources'])}. Apps that only show up there count as missing.")
@@ -231,17 +258,8 @@ def run_cli(argv: List[str]) -> int:
     if output_path.parent and str(output_path.parent) not in ("", "."):
         output_path.parent.mkdir(parents=True, exist_ok=True)
 
-    def status(message: str):
-        print(message, file=sys.stderr)
-
-    scanner = ApplicationScanner(status_callback=status)
-    apps = scanner.scan_all(
-        include_sources=include_sources,
-        skip_network=args.skip_network,
-        skip_hashing=args.skip_hashing,
-        skip_last_used=args.skip_last_used,
-    )
-    diagnostics = scanner.scan_diagnostics
+    apps, scan = _scan(args, include_sources)
+    diagnostics = scan.diagnostics
     reportable_diagnostics = [
         diagnostic for diagnostic in diagnostics
         if diagnostic.status in {"skipped", "warning", "failed"} or diagnostic.warnings
@@ -304,9 +322,11 @@ def run_cli(argv: List[str]) -> int:
         diag_path = Path(args.emit_diagnostics).expanduser()
         diag_path.parent.mkdir(parents=True, exist_ok=True)
         diagnostics_for_output = redact_diagnostics(diagnostics) if args.redact else diagnostics
+        record = build_record(scan)
         diag_data = {
             "generated": datetime.now().isoformat(),
             "redacted": args.redact,
+            "scan": {name: value for name, value in record.items() if name not in {"sources", "last_good"}},
             "diagnostics": [d.to_dict() for d in diagnostics_for_output],
         }
         with open(str(diag_path), "w", encoding="utf-8") as f:

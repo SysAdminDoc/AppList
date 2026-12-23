@@ -25,6 +25,15 @@ def check(entry, *apps):
     return check_requirements([entry], apps)["results"][0]
 
 
+def setUpModule():
+    """Every scan goes into the scan ledger. Keep these ones out of the real one."""
+    folder = tempfile.TemporaryDirectory()
+    unittest.addModuleCleanup(folder.cleanup)
+    patcher = mock.patch.dict("os.environ", APPDATA=folder.name)
+    patcher.start()
+    unittest.addModuleCleanup(patcher.stop)
+
+
 class ReadTests(unittest.TestCase):
     def test_text_lists_come_in_every_encoding_windows_writes(self):
         text = "Contoso Tool\r\n\r\n  # a comment\r\n  Café.App  \r\n"
