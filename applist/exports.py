@@ -215,7 +215,8 @@ def write_txt_export(
             if app.executable_path:
                 f.write(f"       Executable:       {app.executable_path}\n")
             if app.service_name:
-                f.write(f"       Service Name:     {app.service_name}\n")
+                kind = "Feature" if app.app_type == "Windows Feature" else "Service"
+                f.write(f"       {kind} Name:     {app.service_name}\n")
             if app.package_family:
                 f.write(f"       Package Family:   {app.package_family}\n")
             if app.signature_kind:

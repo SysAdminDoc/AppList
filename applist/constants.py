@@ -94,7 +94,7 @@ SCAN_SCOPES = {
 }
 READ_FULLY = "Read without problems"
 # What Windows only answers for an administrator.
-ADMIN_ONLY_SOURCES = {"features", "provisioned"}
+ADMIN_ONLY_SOURCES = {"provisioned"}
 
 SCAN_SOURCE_ALIASES = {
     "all": CANONICAL_SCAN_SOURCES,
@@ -219,6 +219,19 @@ def parse_include_sources(raw_sources: str) -> set:
 # Starts a script that prints the list after it as JSON, or "[]" for an empty one.
 # Without Stop, a command that fails inside the list ends in "[]" and exit code 0 too.
 LIST_OR_FAIL = "$ErrorActionPreference = 'Stop'; ConvertTo-Json -Depth 2 -InputObject "
+
+# DISM's command only answers an administrator, but has a second chance when WMI is broken.
+FEATURES_SCRIPT = r'''
+$ErrorActionPreference = 'Stop'
+try {
+    $features = @(Get-CimInstance Win32_OptionalFeature -Filter 'InstallState = 1' |
+        Select-Object @{ n = 'FeatureName'; e = { $_.Name } }, Caption, @{ n = 'Method'; e = { 'Win32_OptionalFeature' } })
+} catch {
+    $features = @(Get-WindowsOptionalFeature -Online | Where-Object { $_.State -eq 'Enabled' } |
+        Select-Object FeatureName, @{ n = 'Method'; e = { 'Get-WindowsOptionalFeature' } })
+}
+ConvertTo-Json -InputObject $features -Depth 2
+'''
 
 # Windows' own package API says what a package is called on screen, which
 # Get-AppxPackage doesn't. Each value is read by itself, because Windows can

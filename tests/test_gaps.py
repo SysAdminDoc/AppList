@@ -194,6 +194,11 @@ class EmptyAnswerTests(unittest.TestCase):
                 diagnostic = self.run_source(key, stdout="[\r\n\r\n]\r\n")
                 self.assertEqual((diagnostic.status, diagnostic.warnings), ("ok", []))
 
+    def test_only_provisioned_packages_need_an_administrator(self):
+        with mock.patch("applist.scanner.is_administrator", return_value=False):
+            reasons = {key: self.run_source(key, stdout="[]").coverage_reason for key in ("features", "provisioned")}
+        self.assertEqual(reasons, {"features": "Read without problems", "provisioned": "It needs administrator rights"})
+
     def test_winget_saying_nothing_is_a_gap(self):
         scanner = make_scanner()
         silent = mock.Mock(returncode=0, stdout="", stderr="")
@@ -247,8 +252,8 @@ class EmptyAnswerTests(unittest.TestCase):
     def test_a_command_that_fails_in_windows_powershell_is_a_gap(self):
         """Run each script for real, with its command swapped for one Windows refuses."""
         missing = r"Get-Item C:\AppList-has-no-such-folder"
-        for key, command in (
-            ("features", "Get-WindowsOptionalFeature -Online"),
+        for key, *commands in (
+            ("features", "Get-CimInstance Win32_OptionalFeature", "Get-WindowsOptionalFeature -Online"),
             ("scheduled_tasks", "Get-ScheduledTask"),
             ("provisioned", "Get-AppxProvisionedPackage -Online"),
             ("store", "Get-AppxPackage"),
@@ -258,8 +263,10 @@ class EmptyAnswerTests(unittest.TestCase):
                 run, scripts = scanner._run_command, []
 
                 def run_refused(arguments, **options):
-                    self.assertEqual(arguments[-1].count(command), 1)
-                    script = arguments[-1].replace(command, missing)
+                    script = arguments[-1]
+                    for command in commands:
+                        self.assertEqual(script.count(command), 1)
+                        script = script.replace(command, missing)
                     # The Store script asks Windows itself first.
                     scripts.append(script.replace("$manager.FindPackagesForUser('')", "@()"))
                     return run([*arguments[:-1], scripts[-1]], **options)

@@ -18,6 +18,7 @@ All notable changes to AppList will be documented in this file.
 - `--validate-bundle` finds files that were changed, added or lost since the bundle was made, and restore files that don't match the inventory. It also refuses zips with links, duplicates, oversized files or names that could land outside the folder. Older bundles still pass, with a warning that they carry no checksums.
 
 ### Changed
+- Windows features go by the names you see in Windows, such as "Hyper-V Platform". The name that `Enable-WindowsOptionalFeature` wants is in the Service Name column of the CSV and JSON exports.
 - `--compliance` shows the version of every install it finds, on screen and in the report. It exits with 2, not 1, when it can't use the file, and an empty list is an error now instead of a pass.
 - A leftover folder takes its name, version and publisher from the program inside it, so `nodejs` reads "Node.js 24.22.3". The "[Folder]" prefix is gone, since the Type column already says it.
 - Comparison reports and scan diagnostics open in a panel in the window, where you can copy or save them.
@@ -35,6 +36,7 @@ All notable changes to AppList will be documented in this file.
 - The PowerShell install script gets the newest version of each winget package. Add `--exact-versions` for the versions you had.
 
 ### Fixed
+- A normal scan lists the Windows features you have turned on. Before, that took administrator rights and the list was empty without them.
 - `unmatched-skipped.md` no longer says every app can be restored when part of the scan failed.
 - When Windows answers a question about drivers, features, tasks, Store apps or WSL with nothing at all, the scan says so. It used to look the same as having none. A PC with no WSL distributions doesn't get a warning for that anymore.
 - Programs you installed normally no longer show up a second time as "Desktop (Unregistered)" or "Portable". AppList now checks each folder against the install location, icon and uninstaller that every installed program registers. Packages that register no folder at all are matched by name and version.

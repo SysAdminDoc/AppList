@@ -16,7 +16,10 @@ from unittest import mock
 import applist.scanner as scanner_module
 from applist import winget
 from applist.commands import removal_action
+from applist.compliance import check_requirements
+from applist.exports import write_txt_export
 from applist.fileinfo import read_version_info
+from applist.ledger import build_record, describe_record
 from applist.models import Application, ScanDiagnostic, ScanResult
 from applist.scanner import ApplicationScanner, keep_known_winget_ids
 
@@ -878,6 +881,66 @@ class ScannerTests(unittest.TestCase):
         self.assertEqual(len(apps), 2)
         self.assertEqual(apps[0].name, "Microsoft-Hyper-V")
         self.assertEqual(apps[0].app_type, "Windows Feature")
+
+    def test_windows_features_go_by_the_names_windows_shows(self):
+        rows = [
+            {"FeatureName": "Microsoft-Hyper-V", "Caption": "Hyper-V Platform", "Method": "Win32_OptionalFeature"},
+            {"FeatureName": "Containers-HNS", "Caption": None, "Method": "Win32_OptionalFeature"},
+            {"FeatureName": "Print-X86", "Caption": "Print Tools", "Method": "Win32_OptionalFeature"},
+            {"FeatureName": "Print-X64", "Caption": "Print Tools", "Method": "Win32_OptionalFeature"},
+        ]
+        scanner = ApplicationScanner()
+        with mock.patch.object(scanner, "_run_command", return_value=mock.Mock(returncode=0, stdout=json.dumps(rows))):
+            apps = scanner._run_diagnostic_step("features", scanner.scan_windows_features)
+
+        self.assertEqual([(app.name, app.service_name) for app in apps], [
+            ("Hyper-V Platform", "Microsoft-Hyper-V"), ("Containers-HNS", "Containers-HNS"),
+            ("Print Tools (Print-X86)", "Print-X86"), ("Print Tools (Print-X64)", "Print-X64"),
+        ])
+        # AppList 1.9 knew a feature by this name alone, so a comparison has to pair the two.
+        before = Application(name="Microsoft-Hyper-V", source="Windows Feature", app_type="Windows Feature")
+        self.assertEqual(apps[0].identity_key, before.identity_key)
+        (diagnostic,) = scanner.scan_diagnostics
+        self.assertEqual((diagnostic.status, diagnostic.method), ("ok", "Win32_OptionalFeature"))
+        report = describe_record(build_record(ScanResult(apps, scanner.scan_diagnostics)))
+        self.assertIn("    This PC. Read without problems. Asked Win32_OptionalFeature.\n", report)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "apps.txt"
+            write_txt_export([apps[0], Application(name="Fax", service_name="Fax", app_type="Service")], str(path))
+            text = path.read_text(encoding="utf-8")
+        self.assertIn("Feature Name:     Microsoft-Hyper-V\n", text)
+        self.assertIn("Service Name:     Fax\n", text)
+        reasons = [result["reason"] for result in check_requirements(["Microsoft-Hyper-V"], apps)["results"]]
+        self.assertIn("feature name is Microsoft-Hyper-V", "".join(reasons))
+
+    def test_windows_features_have_a_second_way_to_be_read(self):
+        """Run the script for real, with stand-ins for the commands that read this PC."""
+        source = r"""
+            @([pscustomobject]@{ Name = 'Contoso-Tool'; FeatureName = 'Contoso-Tool'; Caption = 'Contoso Tool'; State = 'Enabled' },
+              [pscustomobject]@{ Name = 'Off'; FeatureName = 'Off'; Caption = 'Off'; State = 'Disabled' })"""
+        cim, dism = "Get-CimInstance Win32_OptionalFeature -Filter 'InstallState = 1'", "Get-WindowsOptionalFeature -Online"
+        broken = r"Get-Item C:\AppList-has-no-such-folder"
+        for replies, method, names in (
+            ({cim: f"{source}[0..0]", dism: broken}, "Win32_OptionalFeature", ["Contoso Tool"]),
+            ({cim: broken, dism: source}, "Get-WindowsOptionalFeature", ["Contoso-Tool"]),
+        ):
+            with self.subTest(method=method):
+                scanner = ApplicationScanner()
+                run = scanner._run_command
+
+                def run_with_replies(arguments, **options):
+                    script = arguments[-1]
+                    for command, reply in replies.items():
+                        self.assertEqual(script.count(command), 1)
+                        script = script.replace(command, reply)
+                    return run([*arguments[:-1], script], **options)
+
+                with mock.patch.object(scanner, "_run_command", side_effect=run_with_replies):
+                    apps = scanner._run_diagnostic_step("features", scanner.scan_windows_features)
+                self.assertEqual([app.name for app in apps], names)
+                (diagnostic,) = scanner.scan_diagnostics
+                self.assertEqual((diagnostic.method, diagnostic.warnings), (method, []))
 
     def test_driver_scan_parses_pnputil_output(self):
         pnputil_output = (

@@ -121,6 +121,7 @@ class ScanDiagnostic:
     commands: List[Dict[str, object]] = field(default_factory=list)  # programs it ran, without their arguments
     last_good: Optional[Dict[str, object]] = None  # from the scan ledger: when it last worked, with how many rows
     dropped: bool = False  # it found less than half of that
+    method: str = ""  # which way of asking worked, for a source that has more than one
 
     @property
     def incomplete(self) -> bool:
@@ -183,7 +184,7 @@ class Application:
     winget_match: str = ""  # "name" when only the display name ties winget_id to this row
     winget_version: str = ""  # picks this install when winget_id covers several, or "?" when nothing does
     chocolatey_id: str = ""  # the Chocolatey package that installed this program
-    service_name: str = ""  # what Windows calls a service, behind its display name
+    service_name: str = ""  # what Windows calls a service or feature, behind its display name
     package_family: str = ""  # what a Store package keeps when an update gives it a new full name
     entry_path: str = ""  # where Windows keeps a scheduled task, a Run value or a Startup shortcut
     signature_kind: str = ""  # who vouches for a Store package: "Store", "System", "Developer", "Enterprise"

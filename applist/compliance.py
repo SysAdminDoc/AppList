@@ -145,8 +145,9 @@ def _row_sources(app: Application) -> List[str]:
 def _identify(entry: Requirement, app: Application) -> str:
     """Say what ties the app to the entry, or '' when it's a different app."""
     winget_id = f"winget ID is {app.winget_id}" + (" (name match)" if app.winget_match else "")
+    kind = "feature" if app.app_type == "Windows Feature" else "service"
     ids = (
-        (app.winget_id, winget_id), (app.service_name, f"service name is {app.service_name}"),
+        (app.winget_id, winget_id), (app.service_name, f"{kind} name is {app.service_name}"),
         (app.chocolatey_id, f"Chocolatey package is {app.chocolatey_id}"),
         (app.package_family, f"package family is {app.package_family}"),
     )

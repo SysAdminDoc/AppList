@@ -185,7 +185,8 @@ def describe_record(record: Dict[str, Any]) -> str:
         if entry["duration_seconds"]:
             line += f" [{entry['duration_seconds']:.3f}s]"
         lines.append(line)
-        details = [f"{part}." for part in (entry["scope"], entry["coverage_reason"]) if part]
+        method = f"Asked {entry['method']}" if entry.get("method") else ""
+        details = [f"{part}." for part in (entry["scope"], entry["coverage_reason"], method) if part]
         if details:
             lines.append("    " + " ".join(details))
         for command in entry["commands"]:

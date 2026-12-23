@@ -20,11 +20,12 @@ from typing import Callable, Dict, List, Optional, Sequence, Tuple
 from . import winget
 from .fileinfo import known_folder, read_version_info
 from .ledger import exit_code_text, hide_secrets, is_administrator, utc_stamp
-from .models import SCAN_CANCELLED, Application, ScanDiagnostic, ScanResult
+from .models import SCAN_CANCELLED, Application, ScanDiagnostic, ScanResult, build_application_identity
 from .commands import NOT_A_PACKAGE, appx_family_name, ps_quote, system_path, winget_id_source, winget_source
 from .services import read_service_states, resolve_text
 from .constants import (
     ADMIN_ONLY_SOURCES,
+    FEATURES_SCRIPT,
     LIST_OR_FAIL,
     READ_FULLY,
     REGISTRY_PATHS,
@@ -651,24 +652,22 @@ class ApplicationScanner:
         """Scan enabled Windows optional features."""
         apps: List[Application] = []
         try:
-            result = self._run_powershell(
-                LIST_OR_FAIL + "@(Get-WindowsOptionalFeature -Online | "
-                "Where-Object {$_.State -eq 'Enabled'} | Select-Object FeatureName)",
-                timeout=30,
-                label="Windows optional features",
-            )
-            for feat in self._read_rows(result, "Windows optional features"):
-                name = str(feat.get("FeatureName", "")).strip()
-                if not name:
-                    continue
-                norm = self._normalize_name(name)
-                if norm in self.seen_apps:
-                    continue
-                self.seen_apps.add(norm)
+            result = self._run_powershell(FEATURES_SCRIPT, timeout=60, label="Windows optional features")
+            rows = self._read_rows(result, "Windows optional features")
+            if rows and self._active_diagnostic is not None:
+                self._active_diagnostic.method = str(rows[0].get("Method") or "")
+            features = {
+                row["FeatureName"]: str(row.get("Caption") or "").strip() for row in rows if row.get("FeatureName")
+            }
+            shown = Counter(features.values())
+            for name, caption in features.items():
+                fields = {"source": "Windows Feature", "app_type": "Windows Feature"}
                 apps.append(Application(
-                    name=name,
-                    source="Windows Feature",
-                    app_type="Windows Feature",
+                    name=f"{caption} ({name})" if caption and shown[caption] > 1 else caption or name,
+                    service_name=name,
+                    # Older versions had only this name, and their exports have to compare equal.
+                    identity_key=build_application_identity(name=name, **fields),
+                    **fields,
                 ))
         except (subprocess.SubprocessError, json.JSONDecodeError, OSError) as e:
             self._log_warning(f"Windows features couldn't be listed: {e}")

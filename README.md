@@ -35,7 +35,7 @@ A Windows application inventory tool for scanning, cataloging, comparing, and ex
 - AppX provisioned-package scan — the system-wide debloat surface that reinstalls for new users (needs admin)
 - Portable apps in your own tools folders, leaving out anything an installed program already owns
 - Driver inventory via pnputil
-- Windows optional feature inventory
+- Windows optional features that are turned on, by the names Windows shows for them, without administrator rights
 - WSL distribution inventory
 - Rows of their own for winget packages that no other source lists
 - OEM bloatware flagging with curated publisher signatures
@@ -160,7 +160,7 @@ A text file for `--compliance` has one name or ID per line. Lines that start wit
 | Field | What it checks |
 |---|---|
 | `name` | The name in the Application column |
-| `id` | A winget ID, Chocolatey package, service name or Store package family |
+| `id` | A winget ID, Chocolatey package, service or feature name, or Store package family |
 | `publisher` | The publisher the installer wrote down, which isn't a check of who signed it |
 | `min_version`, `max_version` | The lowest and highest version allowed, as numbers and dots. 24.5 is above a `max_version` of 24, and a beta counts as older than its release |
 | `source` | Where AppList found it: any name `--include` takes, or a value from the Source column |
