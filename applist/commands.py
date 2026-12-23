@@ -254,7 +254,6 @@ def _startup_removal(app: Application) -> ScriptAction:
             not _CONTROL_CHARS.search(path)
             and ntpath.isabs(path)
             and ntpath.normpath(path) == path
-            and ntpath.normcase(folder) == ntpath.normcase(app.install_location)
             and folder.lower().endswith(_STARTUP_FOLDER_SUFFIX)
             and stem == app.name
             and extension.lower() in _STARTUP_EXTENSIONS

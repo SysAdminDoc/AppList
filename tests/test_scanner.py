@@ -14,6 +14,7 @@ from unittest import mock
 
 import applist.scanner as scanner_module
 from applist import winget
+from applist.commands import removal_action
 from applist.fileinfo import read_version_info
 from applist.models import Application, ScanDiagnostic, ScanResult
 from applist.scanner import ApplicationScanner, keep_known_winget_ids
@@ -256,6 +257,13 @@ class ScannerTests(unittest.TestCase):
             with self.subTest(label):
                 apps = self.scan_uninstall_keys(**programs)
                 self.assertEqual([(app.install_location, app.source) for app in apps], [(r"C:\Tool", source)])
+
+    def test_a_folder_recorded_in_quotes_is_read_without_them(self):
+        apps = self.scan_uninstall_keys(HKLM64={
+            "Tool": {"DisplayName": "Contoso Tool", "InstallLocation": '"C:\\Contoso Tool" '},
+        })
+
+        self.assertEqual(apps[0].install_location, r"C:\Contoso Tool")
 
     def test_updates_are_not_listed_as_programs(self):
         apps = self.scan_uninstall_keys(HKLM64={
@@ -1041,6 +1049,84 @@ class ScannerTests(unittest.TestCase):
         self.assertEqual(apps[0].name, "FabrikamUpdate")
         self.assertIn("Disable-ScheduledTask", apps[0].uninstall_command)
 
+    def test_tasks_are_told_apart_by_their_full_path(self):
+        paths = [("\\", "Update"), ("\\", "Up-date"), ("\\Vendor\\", "Update"), ("\\Vendor\\", "Report")]
+        tasks = [{"TaskName": name, "TaskPath": folder, "State": "Ready", "Author": "Vendor"} for folder, name in paths]
+        runs = []
+        for payload in (tasks, tasks[::-1][:3]):
+            scanner = ApplicationScanner()
+            completed = mock.Mock(returncode=0, stdout=json.dumps(payload), stderr="")
+            with mock.patch.object(scanner, "_run_command", return_value=completed):
+                runs.append({app.identity_key: app for app in scanner.scan_scheduled_tasks()})
+
+        self.assertEqual(
+            [app.entry_path for app in runs[0].values()],
+            [r"\Update", r"\Up-date", r"\Vendor\Update", r"\Vendor\Report"],
+        )
+        self.assertEqual({app.install_location for app in runs[0].values()}, {""})
+        gone = runs[0].keys() - runs[1].keys()
+        self.assertEqual([runs[0][identity].entry_path for identity in gone], [r"\Update"])
+        self.assertLessEqual(runs[1].keys(), runs[0].keys())
+
+    def test_startup_items_are_told_apart_by_where_windows_keeps_them(self):
+        run = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Run"
+
+        class RunKeys(FakeWinreg):
+            def OpenKey(self, hive, path, *args):
+                return super().OpenKey(None, ("machine" if hive is self.HKEY_LOCAL_MACHINE else "user", path))
+
+            def EnumValue(self, key, index):
+                try:
+                    return super().EnumValue(key, index)
+                except IndexError:
+                    raise OSError("no more values")
+
+        fake_winreg = RunKeys({
+            ("machine", run): {"Tray": r"C:\Tool\tray.exe", "Contoso Tool": r"C:\Tool\tool.exe"},
+            ("user", run): {"Tray": r"C:\Tool\tray.exe", "": r"C:\Tool\tray.exe"},
+            ("user", run + "Once"): {"Tray": r"C:\Tool\tray.exe"},
+        })
+        with tempfile.TemporaryDirectory() as tmp:
+            folders = [Path(tmp) / name / r"Microsoft\Windows\Start Menu\Programs\Startup" for name in ("me", "all")]
+            for folder in folders:
+                folder.mkdir(parents=True)
+                (folder / "Notes.lnk").touch()
+            (folders[0] / "Notes.cmd").touch()
+            scanner = ApplicationScanner()
+            scanner.seen_apps.add(scanner._normalize_name("Contoso Tool"))
+            with mock.patch.object(scanner_module, "winreg", fake_winreg), mock.patch.dict(
+                "os.environ", {"APPDATA": str(Path(tmp) / "me"), "PROGRAMDATA": str(Path(tmp) / "all")}
+            ):
+                apps = scanner.scan_startup_items()
+
+        machine, user = (rf"{hive}\{run}" for hive in ("HKEY_LOCAL_MACHINE", "HKEY_CURRENT_USER"))
+        self.assertEqual([(app.name, app.entry_path) for app in apps], [
+            ("Tray", rf"{machine}\Tray"), ("Contoso Tool", rf"{machine}\Contoso Tool"),
+            ("Tray", rf"{user}\Tray"), ("(Default)", rf"{user}\(Default)"), ("Tray", rf"{user}Once\Tray"),
+            ("Notes", str(folders[0] / "Notes.cmd")), ("Notes", str(folders[0] / "Notes.lnk")),
+            ("Notes", str(folders[1] / "Notes.lnk")),
+        ])
+        self.assertEqual(len({app.identity_key for app in apps}), 8)
+        self.assertEqual({app.install_location for app in apps}, {""})
+        self.assertIn("Remove-Item", removal_action(apps[-1]).script)
+        # An entry isn't a program, so its name must not hide a portable app.
+        self.assertEqual(scanner.seen_apps, {scanner._normalize_name("Contoso Tool")})
+
+    def test_only_a_folder_below_a_root_is_measured(self):
+        scanner = ApplicationScanner()
+        measured = (r"C:\Tool", "C:/Tool/", r"\\nas\share\Tool")
+        others = (
+            "", "\\", "\\Vendor\\", "/Vendor", "C:\\", "C:/", r"C:\Tool\..", "C:", "C:Tool", "\\\\nas\\share\\",
+            r"%ProgramFiles%\Tool", "Tool",
+        )
+        scanner.applications = [Application(name="x", install_location=path) for path in measured + others]
+        with mock.patch.object(scanner_module.os.path, "isdir", return_value=True), \
+                mock.patch.object(scanner, "_measure_directory_size_kb", return_value=2048) as measure:
+            scanner._apply_measured_sizes()
+
+        self.assertEqual([call.args[0] for call in measure.call_args_list], list(measured))
+        self.assertEqual([bool(app.measured_size) for app in scanner.applications], [True] * 3 + [False] * len(others))
+
     def test_registry_scan_offers_no_uninstall_where_windows_hides_its_own(self):
         command = r"C:\Acme\setup.exe --uninstall"
         fake_winreg = FakeWinreg({r"SOFTWARE\TestApps": {
@@ -1213,6 +1299,19 @@ class ScanResultTests(unittest.TestCase):
         ):
             setattr(scanner, name, steps.get(name, list))
         return scanner
+
+    def test_only_full_paths_can_be_missing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cases = {
+                tmp: False, tmp + r"\gone": True, tmp.replace("\\", "/") + "/gone": True, tmp[:3]: False,
+                "\\Vendor of nothing\\": False, r"%AppListTestFolder%\Tool": False, "Tool": False, "": False,
+            }
+            scanner = self._scanner(scan_registry=lambda: [
+                Application(name=path or "none", install_location=path) for path in cases
+            ])
+            result = scanner.scan(skip_network=True, skip_hashing=True, skip_last_used=True)
+
+        self.assertEqual({app.install_location: app.ghost for app in result.applications}, cases)
 
     def test_cancelled_scan_keeps_its_rows_and_lists_every_source(self):
         def registry():

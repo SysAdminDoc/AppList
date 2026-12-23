@@ -1285,7 +1285,7 @@ class AppListWindow(ctk.CTk):
             app.sha256_hash, "Report" if app.virustotal_url else "",
             app.consistency_status,
             app.estimated_size, app.architecture,
-            app.install_location, app.uninstall_registry_key,
+            app.location, app.uninstall_registry_key,
             app.measured_size, app.bloatware, app.startup_impact,
         )
         return values, row_tags
@@ -1359,7 +1359,7 @@ class AppListWindow(ctk.CTk):
                 searchable = (
                     f"{app.name} {app.publisher} {app.version} {app.install_location} "
                     f"{app.uninstall_registry_key} {app.source} {app.app_type} {app.winget_id} {app.service_name} "
-                    f"{app.package_family} {app.signature_kind} "
+                    f"{app.package_family} {app.signature_kind} {app.entry_path} "
                     f"{app.last_used_date} {app.executable_path} {app.sha256_hash} {app.virustotal_url} "
                     f"{app.consistency_status}"
                 ).lower()
@@ -1432,7 +1432,7 @@ class AppListWindow(ctk.CTk):
         attr_map = {
             "name": "name", "publisher": "publisher", "version": "version",
             "install_date": "install_date", "last_used_date": "last_used_date",
-            "install_location": "install_location",
+            "install_location": "location",
             "registry_key": "uninstall_registry_key", "type": "app_type",
             "source": "source", "size": "estimated_size", "architecture": "architecture",
             "winget_id": "winget_id", "upgrade_available": "upgrade_available",

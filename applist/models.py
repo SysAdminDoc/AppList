@@ -37,6 +37,7 @@ def build_application_identity(
     winget_id: Any = "",
     service_name: Any = "",
     package_family: Any = "",
+    entry_path: Any = "",
     identity_key: Any = "",
 ) -> str:
     """Return a stable, privacy-safe identity key for an application record.
@@ -52,6 +53,8 @@ def build_application_identity(
     source_value = _identity_normalize(source or app_type or "unknown")
     if uninstall_registry_key:
         evidence = f"registry:{_identity_normalize(uninstall_registry_key)}"
+    elif entry_path:
+        evidence = f"entry:{_identity_normalize(entry_path)}"
     elif package_family:
         # The folder and the full package name both change with every update.
         evidence = f"package:{_identity_normalize(package_family)}|{_identity_normalize(architecture)}"
@@ -96,6 +99,7 @@ def application_identity(record: Mapping[str, Any]) -> str:
             "winget_id",
             "service_name",
             "package_family",
+            "entry_path",
             "identity_key",
         )
     })
@@ -151,6 +155,7 @@ class Application:
     chocolatey_id: str = ""  # the Chocolatey package that installed this program
     service_name: str = ""  # what Windows calls a service, behind its display name
     package_family: str = ""  # what a Store package keeps when an update gives it a new full name
+    entry_path: str = ""  # where Windows keeps a scheduled task, a Run value or a Startup shortcut
     signature_kind: str = ""  # who vouches for a Store package: "Store", "System", "Developer", "Enterprise"
     upgrade_available: str = ""  # "Update Available" if newer version exists in winget, else ""
     ghost: bool = False  # True if install_location doesn't exist on disk
@@ -177,8 +182,14 @@ class Application:
             winget_id=self.winget_id,
             service_name=self.service_name,
             package_family=self.package_family,
+            entry_path=self.entry_path,
             identity_key=self.identity_key,
         )
+
+    @property
+    def location(self) -> str:
+        """Where a row can be found: its own folder, or where Windows keeps its entry."""
+        return self.install_location or self.entry_path
 
     def to_dict(self) -> Dict[str, str]:
         return asdict(self)
@@ -210,5 +221,6 @@ class Application:
             self.service_name,
             self.package_family,
             self.signature_kind,
+            self.entry_path,
             self.startup_impact,
         ]

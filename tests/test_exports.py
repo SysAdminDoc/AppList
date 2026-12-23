@@ -1,4 +1,5 @@
 import csv
+import html
 import json
 import re
 import tempfile
@@ -27,7 +28,7 @@ from applist.exports import (
     write_txt_export,
     write_winget_export,
 )
-from applist.models import Application, ScanDiagnostic
+from applist.models import Application, ScanDiagnostic, application_identity
 
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
 
@@ -362,6 +363,60 @@ class ExportTests(unittest.TestCase):
         self.assertEqual(self._changes([old], [new]), ([], [], [("1.0", "2.0", "identity")]))
         other = {**new, "architecture": "x86"}
         self.assertEqual(self._changes([old], [new, other])[0], ["2.0"])
+
+    def test_tasks_and_startup_items_from_an_older_applist_are_the_same_entries(self):
+        def entry(name, kind, source, **fields):
+            return {"name": name, "app_type": kind, "source": source, **fields}
+
+        run, startup = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Run", r"C:\Users\me\Startup"
+        old = [
+            entry("Update", "Scheduled Task", "Scheduled Task", install_location="\\"),
+            entry("Update", "Scheduled Task", "Scheduled Task", install_location="\\Vendor\\"),
+            entry("Report", "Scheduled Task", "Scheduled Task", install_location="\\Vendor\\"),
+            entry("Tray", "Startup", "HKCU Run", uninstall_command="tray.exe"),
+            entry("Gone", "Startup", "HKCU Run", uninstall_command="tray.exe"),
+            entry("Notes", "Startup", "Startup Folder", install_location=startup, executable_path=startup + r"\Notes.lnk"),
+            entry("Notes", "Startup", "Startup Folder", install_location=startup, executable_path=startup + r"\Notes.cmd"),
+        ]
+        new = [
+            entry("Update", "Scheduled Task", "Scheduled Task", entry_path=r"\Update"),
+            entry("Update", "Scheduled Task", "Scheduled Task", entry_path=r"\Vendor\Update"),
+            entry("Upload", "Scheduled Task", "Scheduled Task", entry_path=r"\Vendor\Upload"),
+            entry("Tray", "Startup", "HKCU Run", entry_path=rf"HKEY_CURRENT_USER\{run}\Tray", uninstall_command="new.exe"),
+            entry("Tray", "Startup", "HKLM Run", entry_path=rf"HKEY_LOCAL_MACHINE\{run}\Tray"),
+            *(entry("Notes", "Startup", "Startup Folder", entry_path=path, executable_path=path)
+              for path in (startup + r"\Notes.lnk", startup + r"\Notes.cmd")),
+        ]
+        for case, before in (("old export", old), ("new export", [
+            {**new[0]}, {**new[1]}, {**new[2], "name": "Report", "entry_path": r"\Vendor\Report"}, {**new[3]},
+            {**new[3], "name": "Gone", "entry_path": rf"HKEY_CURRENT_USER\{run}\Gone"}, {**new[5]}, {**new[6]},
+        ])):
+            with self.subTest(case):
+                diff = self._diff({"applications": before}, {"applications": new})
+                self.assertEqual([(row["name"], row["source"]) for row in diff["added"]],
+                                 [("Tray", "HKLM Run"), ("Upload", "Scheduled Task")])
+                self.assertEqual([row["name"] for row in diff["removed"]], ["Gone", "Report"])
+                self.assertEqual(diff["version_changed"], [])
+
+    def test_an_entry_keeps_its_identity_when_what_it_starts_changes(self):
+        path = r"HKEY_CURRENT_USER\SOFTWARE\Microsoft\Windows\CurrentVersion\Run\Tray"
+        before, after, other = (
+            {"name": "Tray", "app_type": "Startup", "source": "HKCU Run", "uninstall_command": command, "entry_path": entry}
+            for command, entry in (("old.exe", path), ("new.exe", path), ("old.exe", path + "2"))
+        )
+        self.assertEqual(application_identity(before), application_identity(after))
+        self.assertNotEqual(application_identity(before), application_identity(other))
+
+    def test_redacted_exports_still_tell_entries_apart(self):
+        paths = (r"\Vendor\Update", r"\Update", r"\Other\Update")
+        old, new = (
+            [redact_applications([Application(name="Update", app_type="Scheduled Task", source="Scheduled Task",
+                                              entry_path=path)])[0].to_dict() for path in chosen]
+            for chosen in (paths[:2], paths[1:])
+        )
+        diff = self._diff({"applications": old}, {"applications": new})
+        self.assertEqual([row["entry_path"] for row in diff["added"]], [r"\Other\Update"])
+        self.assertEqual([row["entry_path"] for row in diff["removed"]], [r"\Vendor\Update"])
 
     def test_side_by_side_versions_never_pair(self):
         one, two, three = self._msi("1.0", "{A}"), self._msi("2.0", "{B}"), self._msi("3.0", "{C}")
@@ -900,6 +955,21 @@ class ExportTests(unittest.TestCase):
             text = path.read_text(encoding="utf-8")
         self.assertEqual((row["Package Family"], row["Signature Kind"]), ("Contoso.Notes_abc", "Store"))
         self.assertRegex(text, r"Package Family: +Contoso\.Notes_abc\n +Signature Kind: +Store\n")
+
+    def test_reports_say_where_windows_keeps_an_entry(self):
+        app = Application(name="Nightly", app_type="Scheduled Task", entry_path=r"\Contoso\Nightly")
+        environment = {"USERNAME": "Contoso", "USERPROFILE": r"C:\Users\Contoso", "COMPUTERNAME": "PC-01"}
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict("os.environ", environment):
+            for redacted, shown in ((False, r"\Contoso\Nightly"), (True, r"\<REDACTED_USER>\Nightly")):
+                with self.subTest(redacted=redacted):
+                    path = Path(tmp) / "report"
+                    write_csv_export([app], str(path), redacted=redacted)
+                    with open(path, newline="", encoding="utf-8-sig") as f:
+                        self.assertEqual(next(csv.DictReader(f))["Entry Path"], shown)
+                    write_txt_export([app], str(path), redacted=redacted)
+                    self.assertIn(f"Entry Path:       {shown}\n", path.read_text(encoding="utf-8"))
+                    write_html_export([app], str(path), redacted=redacted)
+                    self.assertIn(f"<td>{html.escape(shown)}</td>", path.read_text(encoding="utf-8"))
 
     def test_left_out_count_matches_a_redacted_winget_file(self):
         apps = [

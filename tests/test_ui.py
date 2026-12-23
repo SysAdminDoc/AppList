@@ -48,6 +48,19 @@ class RowTests(unittest.TestCase):
             self.assertIn(shown, values)
 
 
+    def test_an_entry_without_a_folder_shows_where_windows_keeps_it(self):
+        task = Application(name="Nightly", app_type="Scheduled Task", entry_path=r"\Vendor\Nightly")
+        tool = Application(name="Tool", install_location=r"C:\Tool")
+        for app in (task, tool):
+            self.assertIn(app.location, AppListWindow._row_values(None, app)[0])
+        self.assertEqual([task.location, tool.location], [r"\Vendor\Nightly", r"C:\Tool"])
+
+        other = Application(name="Zeta", app_type="Scheduled Task", entry_path=r"\Alpha\Zeta")
+        window = SimpleNamespace(filtered_apps=[tool, task, other], sort_column="install_location", sort_reverse=False)
+        AppListWindow._apply_sort(window)
+        self.assertEqual(window.filtered_apps, [other, task, tool])
+
+
 class WingetExportTests(unittest.TestCase):
     def _export(self, apps):
         window = SimpleNamespace(

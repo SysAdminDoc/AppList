@@ -452,10 +452,20 @@ class ApplicationScanner:
             return 0
         return total // 1024
 
+    @staticmethod
+    def _is_folder_path(path: str, root_too: bool = False) -> bool:
+        """Return True for a full path to a folder below the root of a drive or share.
+
+        Python 3.11 and 3.12 call "\\Vendor" absolute, but it means a folder on
+        whichever drive is current.
+        """
+        drive, rest = os.path.splitdrive(os.path.normpath(path)) if path else ("", "")
+        return bool(drive) and rest.startswith("\\") and (root_too or rest != "\\")
+
     def _apply_measured_sizes(self):
         for index, app in enumerate(self.applications):
             self._update_progress(index / len(self.applications))
-            if app.install_location and os.path.isdir(app.install_location):
+            if self._is_folder_path(app.install_location) and os.path.isdir(app.install_location):
                 size_kb = self._measure_directory_size_kb(app.install_location)
                 if size_kb > 0:
                     app.measured_size = self._format_size(size_kb)
@@ -479,12 +489,10 @@ class ApplicationScanner:
                         try:
                             name, value, _ = winreg.EnumValue(key, i)
                             i += 1
-                            norm = self._normalize_name(name)
-                            if norm in self.seen_apps:
-                                continue
-                            self.seen_apps.add(norm)
+                            name = name or "(Default)"
                             apps.append(Application(
                                 name=name,
+                                entry_path=self._registry_key_name(hive, path, name),
                                 uninstall_command=str(value),
                                 source=source_label,
                                 app_type="Startup",
@@ -507,14 +515,9 @@ class ApplicationScanner:
                 continue
             for filename in os.listdir(folder):
                 if filename.lower().endswith((".lnk", ".bat", ".cmd", ".exe")):
-                    name = os.path.splitext(filename)[0]
-                    norm = self._normalize_name(name)
-                    if norm in self.seen_apps:
-                        continue
-                    self.seen_apps.add(norm)
                     apps.append(Application(
-                        name=name,
-                        install_location=folder,
+                        name=os.path.splitext(filename)[0],
+                        entry_path=os.path.join(folder, filename),
                         executable_path=os.path.join(folder, filename),
                         source="Startup Folder",
                         app_type="Startup",
@@ -775,15 +778,10 @@ class ApplicationScanner:
                 # Skip Microsoft's own maintenance tasks — noise for debloat work.
                 if task_path.startswith("\\Microsoft\\Windows\\"):
                     continue
-                full = f"{task_path}{task_name}"
-                norm = self._normalize_name(full)
-                if norm in self.seen_apps:
-                    continue
-                self.seen_apps.add(norm)
                 apps.append(Application(
                     name=task_name,
                     publisher=str(task.get("Author") or "").strip(),
-                    install_location=task_path,
+                    entry_path=f"{task_path}{task_name}",
                     uninstall_command=(
                         f"Disable-ScheduledTask -TaskName {ps_quote(task_name)} -TaskPath {ps_quote(task_path)}"
                     ),
@@ -1433,7 +1431,8 @@ class ApplicationScanner:
                 publisher=self._get_registry_value(subkey, "Publisher"),
                 version=self._get_registry_value(subkey, "DisplayVersion"),
                 install_date=self._parse_install_date(self._get_registry_value(subkey, "InstallDate")),
-                install_location=self._get_registry_value(subkey, "InstallLocation"),
+                # A few installers record their folder in quotes.
+                install_location=self._get_registry_value(subkey, "InstallLocation").strip().strip('"'),
                 uninstall_registry_key=self._registry_key_name(hive, path, subkey_name),
                 uninstall_command=self._uninstall_command(subkey),
                 upgrade_code=upgrade_codes.get(subkey_name.upper(), ""),
@@ -2315,7 +2314,7 @@ class ApplicationScanner:
 
         # Ghost entry detection: flag apps whose install location doesn't exist
         for app in self.applications:
-            if app.install_location and not os.path.exists(app.install_location):
+            if self._is_folder_path(app.install_location, root_too=True) and not os.path.exists(app.install_location):
                 app.ghost = True
 
         self._apply_package_manager_consistency()

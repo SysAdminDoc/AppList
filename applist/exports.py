@@ -84,7 +84,7 @@ def redact_diagnostics(
 # from fixed words such as "User" that can match an account name.
 _FREE_TEXT_FIELDS = (
     "name", "publisher", "version", "winget_id", "winget_version", "chocolatey_id", "service_name", "package_family",
-    "upgrade_available", "install_location", "executable_path",
+    "entry_path", "upgrade_available", "install_location", "executable_path",
 )
 
 
@@ -179,6 +179,8 @@ def write_txt_export(
                 f.write(f"       Package Family:   {app.package_family}\n")
             if app.signature_kind:
                 f.write(f"       Signature Kind:   {app.signature_kind}\n")
+            if app.entry_path:
+                f.write(f"       Entry Path:       {app.entry_path}\n")
             if app.uninstall_registry_key:
                 f.write(f"       Registry Key:     {app.uninstall_registry_key}\n")
             if app.uninstall_command:
@@ -235,6 +237,7 @@ def write_csv_export(apps: List[Application], filepath: str, *, redacted: bool =
             "Service Name",
             "Package Family",
             "Signature Kind",
+            "Entry Path",
             "Startup Impact",
         ])
         for app in apps:
@@ -578,9 +581,9 @@ def _write_unmatched_report(apps: List[Application], filepath: str):
             publisher = app.publisher.replace("|", "\\|")
             version = app.version.replace("|", "\\|")
             source = app.source.replace("|", "\\|")
-            install_location = app.install_location.replace("|", "\\|")
+            location = app.location.replace("|", "\\|")
             f.write(
-                f"| {name} | {publisher} | {version} | {source} | {install_location} |\n"
+                f"| {name} | {publisher} | {version} | {source} | {location} |\n"
             )
         if by_name:
             f.write("\n## Matched by Name Only\n\n")
@@ -799,6 +802,15 @@ def _pair_updates(
         parts = package.casefold().split("_")
         return (parts[0], parts[-1]) if len(parts) > 1 else None
 
+    def by_entry(record):
+        # AppList 1.9 gave a task its folder as an install location, and a Run value nothing of its own.
+        name = str(record.get("name") or "")
+        if record.get("app_type") == "Scheduled Task":
+            return (str(record.get("entry_path") or f"{record.get('install_location') or ''}{name}").casefold(),)
+        if record.get("app_type") == "Startup":
+            return (str(record.get("source") or ""), str(record.get("executable_path") or name).casefold())
+        return None
+
     def by_name(record):
         # Tasks and services have no version, and two of them can share a name.
         return text(record, "name", "publisher", "source", "architecture") if record.get("version") else None
@@ -810,6 +822,7 @@ def _pair_updates(
         ("upgrade code", by_code),
         ("service name", by_service),
         ("package family", by_family),
+        ("entry path", by_entry),
         ("name and publisher", by_name),
     ):
         old_counts, new_counts = (Counter(map(key_of, records)) for records in (old_records, new_records))
@@ -1035,7 +1048,7 @@ def write_html_export(
             f"<td>{pin}</td>"
             f"<td>{html_mod.escape(app.consistency_status)}</td>"
             f"<td>{html_mod.escape(app.architecture)}</td>"
-            f"<td>{html_mod.escape(app.install_location)}</td>"
+            f"<td>{html_mod.escape(app.location)}</td>"
             f"<td>{html_mod.escape(app.measured_size)}</td>"
             f"<td>{html_mod.escape(app.bloatware)}</td>"
             f"</tr>"
