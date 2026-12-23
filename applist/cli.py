@@ -12,6 +12,7 @@ from . import APP_NAME, APP_VERSION
 from .constants import SCAN_SOURCES, parse_include_sources
 from .scanner import ApplicationScanner
 from .bundles import describe_coverage, validate_restore_bundle
+from .compliance import check_requirements, describe_report, read_requirements
 from .exports import (
     count_without_winget_package,
     redact_diagnostics,
@@ -58,7 +59,11 @@ def build_cli_parser() -> argparse.ArgumentParser:
     group.add_argument(
         "--compliance",
         metavar="REFERENCE_FILE",
-        help="Check installed apps against a required-apps reference file (text or JSON).",
+        help=(
+            "Check installed apps against a list of required ones: a text file with a name or ID per line, "
+            "or a JSON file that can also ask for a publisher, version, source, scope or architecture. "
+            "Exits with 0 when every requirement is met, 1 when one isn't, and 2 when the file can't be used."
+        ),
     )
 
     parser.add_argument(
@@ -140,75 +145,41 @@ def run_cli(argv: List[str]) -> int:
     # Handle compliance mode
     if args.compliance:
         ref_path = Path(args.compliance).expanduser()
-        if not ref_path.is_file():
-            print(f"Reference file not found: {ref_path}", file=sys.stderr)
-            return 1
         try:
-            content = ref_path.read_text(encoding="utf-8")
-            if ref_path.suffix.lower() == ".json":
-                ref_data = json.loads(content)
-                required = ref_data.get("required", ref_data) if isinstance(ref_data, dict) else ref_data
-                required_names = [str(r).strip() for r in required if str(r).strip()]
-            else:
-                required_names = [line.strip() for line in content.splitlines() if line.strip() and not line.startswith("#")]
-        except (OSError, json.JSONDecodeError, TypeError) as e:
-            print(f"Error reading reference file: {e}", file=sys.stderr)
-            return 1
+            requirements = read_requirements(ref_path.read_bytes(), ref_path.suffix.lower() == ".json")
+        except (OSError, ValueError) as e:
+            print(f"Can't use {ref_path}: {e}", file=sys.stderr)
+            return 2
 
         def status(message: str):
             print(message, file=sys.stderr)
 
         try:
             include_sources = parse_include_sources(args.include)
-        except ValueError:
-            include_sources = None
+        except ValueError as e:
+            parser.error(str(e))
         scanner = ApplicationScanner(status_callback=status)
         apps = scanner.scan_all(include_sources=include_sources, skip_network=args.skip_network, skip_hashing=args.skip_hashing, skip_last_used=args.skip_last_used)
-        installed = {}
-        for app in apps:
-            for name in {value.lower().strip() for value in (app.name, app.winget_id, app.service_name)} - {""}:
-                installed.setdefault(name, []).append(app)
-
-        missing = []
-        present = []
-        for req in required_names:
-            if req.lower().strip() in installed:
-                present.append(req)
-            else:
-                missing.append(req)
-
-        print(f"\nCompliance Report: {len(present)}/{len(required_names)} required apps found")
-        if missing:
-            print(f"\nMISSING ({len(missing)}):")
-            for name in sorted(missing):
-                print(f"  - {name}")
-        if present:
-            print(f"\nPRESENT ({len(present)}):")
-            for name in sorted(present):
-                versions = ", ".join(app.version for app in installed[name.lower().strip()] if app.version)
-                print(f"  + {name}" + (f" ({versions})" if versions else ""))
+        report = check_requirements(requirements, apps)
+        report["failed_sources"] = [d.source for d in scanner.scan_diagnostics if d.status == "failed"]
+        print(f"\n{describe_report(report)}")
+        if report["failed_sources"]:
+            print(f"\nCouldn't scan {', '.join(report['failed_sources'])}. Apps that only show up there count as missing.")
+        if report["missing"] and (args.skip_network or "winget" not in include_sources):
+            print("\nwinget was left out of this scan, so apps required by their winget ID count as missing.")
 
         if args.output:
             out = Path(args.output).expanduser()
-            out.parent.mkdir(parents=True, exist_ok=True)
-            report = {
-                "total_required": len(required_names),
-                "present": sorted(present),
-                "missing": sorted(missing),
-                "compliant": len(missing) == 0,
-                "installs": {
-                    name: [
-                        {field: getattr(app, field) for field in ("name", "version", "source", "architecture")}
-                        for app in installed[name.lower().strip()]
-                    ]
-                    for name in sorted(present)
-                },
-            }
-            with open(str(out), "w", encoding="utf-8") as f:
-                json.dump(report, f, indent=2, ensure_ascii=False)
+            try:
+                out.parent.mkdir(parents=True, exist_ok=True)
+                with open(str(out), "w", encoding="utf-8") as f:
+                    json.dump(report, f, indent=2, ensure_ascii=False)
+            except OSError as e:
+                print(f"Can't write {out}: {e}", file=sys.stderr)
+                return 2
             print(f"\nCompliance report written to {out}")
 
-        return 0 if not missing else 1
+        return 0 if report["compliant"] else 1
 
     # Handle diff mode
     if args.diff:

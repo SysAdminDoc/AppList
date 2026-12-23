@@ -6,6 +6,7 @@ All notable changes to AppList will be documented in this file.
 
 ### Added
 - "Compare with File" in the Tools menu compares your scan with a saved AppList JSON export, or two exports with each other, so you can compare two PCs.
+- `--compliance` takes a JSON policy that can ask for a publisher, a lowest and highest version, a source, a scope and an architecture. The report gives the matching install and the reason for every pass and fail.
 - winget packages that no other source lists get a row of their own on every PC. That used to need the `Microsoft.WinGet.Client` module.
 - `--exact-versions` makes Winget and restore bundle exports ask for the versions you had. Without it winget installs the newest ones, as before.
 - The Export menu has a "Use Exact Winget Versions" switch, which only the command line had before.
@@ -14,7 +15,7 @@ All notable changes to AppList will be documented in this file.
 - `--validate-bundle` finds files that were changed, added or lost since the bundle was made, and restore files that don't match the inventory. It also refuses zips with links, duplicates, oversized files or names that could land outside the folder. Older bundles still pass, with a warning that they carry no checksums.
 
 ### Changed
-- `--compliance` shows the version of every install it finds, on screen and in the report.
+- `--compliance` shows the version of every install it finds, on screen and in the report. It exits with 2, not 1, when it can't use the file, and an empty list is an error now instead of a pass.
 - A leftover folder takes its name, version and publisher from the program inside it, so `nodejs` reads "Node.js 24.22.3". The "[Folder]" prefix is gone, since the Type column already says it.
 - Comparison reports and scan diagnostics open in a panel in the window, where you can copy or save them.
 - A comparison says when either scan stopped early or a source failed on one side. Apps from that source look added or removed even if nothing changed.

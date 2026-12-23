@@ -79,7 +79,7 @@ A Windows application inventory tool for scanning, cataloging, comparing, and ex
 - PowerShell install script using winget, pip, Chocolatey and Scoop
 - PowerShell removal script that uninstalls programs and disables services and scheduled tasks
 - Privacy-safe redacted exports via `--redact` flag
-- Compliance report with `--compliance`, which checks a list of required apps and shows every install it finds
+- Compliance report with `--compliance`, which checks required apps, versions, publishers, sources and scopes, and gives the reason for every pass and fail
 
 ### Diff / Compare
 - Compare two AppList JSON snapshots and report Added, Removed, and VersionChanged entries
@@ -136,10 +136,39 @@ python AppList.py --diff old_snapshot.json new_snapshot.json
 python AppList.py --diff old.json new.json -o report.json
 python AppList.py --validate-bundle restore-bundle.zip
 python AppList.py --compliance required-apps.txt -o compliance.json
+python AppList.py --compliance policy.json -o compliance.json
 python AppList.py --export json --output apps.json --skip-network --skip-hashing --redact
 ```
 
 Supported export formats: `txt`, `csv`, `md`, `json`, `winget`, `html`, `pip`, `choco`, `ps1`, `removal`, `bundle`.
+
+#### Required apps
+
+A text file for `--compliance` has one name or ID per line. Lines that start with `#` are comments. A JSON file can ask for more:
+
+```json
+{
+  "required": [
+    "Mozilla.Firefox",
+    {"name": "7-Zip*", "publisher": "Igor Pavlov", "min_version": "24.0"},
+    {"id": "Contoso.Agent", "min_version": "3.1", "max_version": "3.9", "source": "registry", "scope": "machine", "architecture": "x64"}
+  ]
+}
+```
+
+| Field | What it checks |
+|---|---|
+| `name` | The name in the Application column |
+| `id` | A winget ID, Chocolatey package, service name or Store package family |
+| `publisher` | The publisher the installer wrote down, which isn't a check of who signed it |
+| `min_version`, `max_version` | The lowest and highest version allowed, as numbers and dots. 24.5 is above a `max_version` of 24, and a beta counts as older than its release |
+| `source` | Where AppList found it: any name `--include` takes, or a value from the Source column |
+| `scope` | `machine` for everyone on the PC, `user` for one person |
+| `architecture` | `x64`, `x86`, `arm64`, `neutral`, `64-bit` or `32-bit`. A program from the registry under your own account doesn't record one |
+
+Each entry needs a `name` or an `id`. In names, IDs and publishers, `*` stands for anything and case doesn't matter. When several installs match, one that meets every condition is enough, and the report lists the others with what's wrong.
+
+The exit code is 0 when every requirement is met, 1 when one isn't, and 2 when the file can't be used.
 
 `--redact` applies to every export writer, restore-bundle member, emitted diagnostics sidecar, and diff output. Without it, JSON, Markdown, and HTML include the local machine label by design.
 
