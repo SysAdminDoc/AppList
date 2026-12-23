@@ -4,6 +4,7 @@ __pycache__/
 *.egg-info/
 dist/
 build/
+work/
 *.egg
 *.spec
 .env
@@ -12,9 +13,10 @@ venv/
 *.bak
 CLAUDE.md
 
-# Markdown files local-only (except README)
+# Markdown files local-only (except README and CHANGELOG)
 *.md
 !README.md
+!CHANGELOG.md
 
 # AI config
 CODEX_CHANGELOG.md
