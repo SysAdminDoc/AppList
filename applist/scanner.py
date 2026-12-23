@@ -4,6 +4,7 @@ import codecs
 import hashlib
 import json
 import os
+import queue
 import re
 import shutil
 import struct
@@ -74,6 +75,8 @@ HASH_SKIP_EXECUTABLE_PARTS = (
 )
 DIRECTORY_SIZE_MAX_FILES = 100_000
 DIRECTORY_SIZE_MAX_SECONDS = 2.0
+DIRECTORY_SIZE_BUDGET_SECONDS = 60.0  # for every folder together
+DIRECTORY_SIZE_WORKERS = 4
 COMMAND_STDOUT_LIMIT = 8 * 1024 * 1024
 COMMAND_STDERR_LIMIT = 64 * 1024
 COMMAND_POLL_SECONDS = 0.05
@@ -498,48 +501,30 @@ class ApplicationScanner:
         else:
             return f"{size_kb / (1024 * 1024):.2f} GB"
 
-    def _measure_directory_size_kb(self, path: str) -> int:
-        """Return a complete directory size, or zero when a safety bound is hit."""
+    def _measure_directory_size_kb(self, path: str, deadline: float = float("inf")) -> Tuple[int, bool]:
+        """Return how much a folder holds, and whether that's all of it."""
         total = 0
         files_seen = 0
-        started = monotonic()
-        pending = [path]
-
-        def limited(reason: str) -> int:
-            self._log_warning(f"Directory size measurement skipped for {path}: {reason}.")
-            return 0
-
-        try:
-            while pending:
-                if self._cancelled:
-                    return 0
-                if monotonic() - started >= DIRECTORY_SIZE_MAX_SECONDS:
-                    return limited(f"the {DIRECTORY_SIZE_MAX_SECONDS:g}-second time limit was reached")
-
-                current = pending.pop()
-                try:
-                    with os.scandir(current) as entries:
-                        for entry in entries:
-                            if self._cancelled:
-                                return 0
-                            if files_seen >= DIRECTORY_SIZE_MAX_FILES:
-                                return limited(f"the {DIRECTORY_SIZE_MAX_FILES:,}-file limit was reached")
-                            if monotonic() - started >= DIRECTORY_SIZE_MAX_SECONDS:
-                                return limited(f"the {DIRECTORY_SIZE_MAX_SECONDS:g}-second time limit was reached")
-
-                            try:
-                                if entry.is_dir(follow_symlinks=False):
-                                    pending.append(entry.path)
-                                elif entry.is_file(follow_symlinks=False):
-                                    files_seen += 1
-                                    total += entry.stat(follow_symlinks=False).st_size
-                            except OSError:
-                                pass
-                except OSError:
-                    pass
-        except OSError:
-            return 0
-        return total // 1024
+        whole = True
+        deadline = min(deadline, monotonic() + DIRECTORY_SIZE_MAX_SECONDS)
+        pending = [path] if os.path.isdir(path) else []
+        while pending:
+            try:
+                with os.scandir(pending.pop()) as entries:
+                    for entry in entries:
+                        if self._cancelled or files_seen >= DIRECTORY_SIZE_MAX_FILES or monotonic() >= deadline:
+                            return total // 1024, False
+                        try:
+                            if entry.is_dir(follow_symlinks=False):
+                                pending.append(entry.path)
+                            elif entry.is_file(follow_symlinks=False):
+                                files_seen += 1
+                                total += entry.stat(follow_symlinks=False).st_size
+                        except OSError:
+                            whole = False
+            except OSError:
+                whole = False
+        return total // 1024, whole
 
     @staticmethod
     def _is_folder_path(path: str, root_too: bool = False) -> bool:
@@ -552,12 +537,53 @@ class ApplicationScanner:
         return bool(drive) and rest.startswith("\\") and (root_too or rest != "\\")
 
     def _apply_measured_sizes(self):
-        for index, app in enumerate(self.applications):
-            self._update_progress(index / len(self.applications))
-            if self._is_folder_path(app.install_location) and os.path.isdir(app.install_location):
-                size_kb = self._measure_directory_size_kb(app.install_location)
-                if size_kb > 0:
-                    app.measured_size = self._format_size(size_kb)
+        """Measure each folder once, a few at a time, for as long as the whole step may take."""
+        folders: Dict[str, List[Application]] = {}
+        for app in self.applications:
+            if self._is_folder_path(app.install_location):
+                key = os.path.normcase(os.path.normpath(app.install_location))
+                folders.setdefault(key, []).append(app)
+
+        deadline = monotonic() + DIRECTORY_SIZE_BUDGET_SECONDS
+        waiting, measured = queue.SimpleQueue(), queue.SimpleQueue()
+        for apps in folders.values():
+            waiting.put(apps)
+
+        def measure():
+            while not self._cancelled and monotonic() < deadline:
+                try:
+                    apps = waiting.get_nowait()
+                except queue.Empty:
+                    return
+                measured.put((apps, *self._measure_directory_size_kb(apps[0].install_location, deadline)))
+
+        # A folder on a network share that stopped answering can hold its thread
+        # for longer than the scan may wait, so nothing here waits for a thread.
+        for _ in range(DIRECTORY_SIZE_WORKERS):
+            threading.Thread(target=measure, daemon=True).start()
+
+        left, partly = len(folders), 0
+        while left and not self._cancelled and monotonic() < deadline:
+            try:
+                apps, size_kb, whole = measured.get(timeout=0.1)
+            except queue.Empty:
+                continue
+            left -= 1
+            partly += not whole
+            self._update_progress(1 - left / len(folders))
+            size = self._format_size(size_kb)
+            for app in apps:
+                app.measured_size = f"More than {size}" if size and not whole else size
+
+        if partly:
+            self._note_coverage(
+                f"{partly} of {len(folders)} folders weren't counted in full, so their sizes say \"More than\""
+            )
+        if left and not self._cancelled:
+            self._log_warning(
+                f"Measuring folders stopped after {DIRECTORY_SIZE_BUDGET_SECONDS:g} seconds, "
+                f"so {left} of {len(folders)} weren't measured."
+            )
 
     def scan_startup_items(self) -> List[Application]:
         """Scan auto-start entries from registry Run keys and Startup folders."""
@@ -2286,6 +2312,7 @@ class ApplicationScanner:
         skip_network: bool = False,
         skip_hashing: bool = False,
         skip_last_used: bool = False,
+        skip_sizes: bool = False,
     ) -> List[Application]:
         """Perform comprehensive scan of all sources."""
         self.applications = []
@@ -2422,7 +2449,7 @@ class ApplicationScanner:
             app.chocolatey_id = self._chocolatey_keys.get(app.uninstall_registry_key.casefold(), "")
         run_stage(not skip_last_used, "last_used", "Reading last-used activity...", scan_last_used)
         run_stage(not skip_hashing, "hashing", "Hashing executable files...", scan_virustotal_hashes)
-        run_stage(True, "sizes", "Measuring installed directory sizes...", measure_sizes)
+        run_stage(not skip_sizes, "sizes", "Measuring installed directory sizes...", measure_sizes)
         if self._cancelled:
             return self.applications
 

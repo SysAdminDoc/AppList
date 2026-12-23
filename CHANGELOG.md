@@ -16,8 +16,10 @@ All notable changes to AppList will be documented in this file.
 - You can filter the window by any scan source, including services, scheduled tasks, drivers and startup items.
 - Restore bundles say how many apps they can bring back and with which tools, both when you export one and when you check it.
 - `--validate-bundle` finds files that were changed, added or lost since the bundle was made, and restore files that don't match the inventory. It also refuses zips with links, duplicates, oversized files or names that could land outside the folder. Older bundles still pass, with a warning that they carry no checksums.
+- `--skip-sizes` leaves out measuring folders, for a quicker scan.
 
 ### Changed
+- Measuring folders takes seconds where it used to take minutes. Each folder is measured once, four at a time, and the step stops after a minute and tells you how many it skipped. A folder too big to count in 2 seconds says "More than" the size found so far, where it used to stay blank.
 - Startup items have a State column that says Enabled or Disabled, the way Task Manager shows them. Entries you had switched off used to look the same as the rest. The column is in every export too.
 - The Startup Impact column is now Startup Hint, and `startup_impact` is `startup_hint` in the JSON. It says "Often heavy" when the name matches a list of programs known to slow down signing in, and stays empty for the rest. It never measured anything, so it doesn't rate them High or Low anymore.
 - Windows features go by the names you see in Windows, such as "Hyper-V Platform". The name that `Enable-WindowsOptionalFeature` wants is in the Service Name column of the CSV and JSON exports.

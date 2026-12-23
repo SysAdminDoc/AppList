@@ -108,6 +108,11 @@ def build_cli_parser() -> argparse.ArgumentParser:
         help="Skip UserAssist and Prefetch last-used date enrichment.",
     )
     parser.add_argument(
+        "--skip-sizes",
+        action="store_true",
+        help="Skip measuring how much space each program's folder takes up.",
+    )
+    parser.add_argument(
         "--redact",
         action="store_true",
         help="Redact machine names, usernames, local paths, registry keys, hashes, and URLs from exports.",
@@ -134,6 +139,7 @@ def _scan(args, include_sources: set) -> Tuple[List[Application], ScanResult]:
             skip_network=args.skip_network,
             skip_hashing=args.skip_hashing,
             skip_last_used=args.skip_last_used,
+            skip_sizes=args.skip_sizes,
         )
     except KeyboardInterrupt:
         problem = SCAN_CANCELLED

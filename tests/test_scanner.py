@@ -1353,17 +1353,17 @@ class ScannerTests(unittest.TestCase):
 
     def test_only_a_folder_below_a_root_is_measured(self):
         scanner = ApplicationScanner()
-        measured = (r"C:\Tool", "C:/Tool/", r"\\nas\share\Tool")
+        measured = (r"C:\Tool", "C:/tool/", r"\\nas\share\Tool")
         others = (
             "", "\\", "\\Vendor\\", "/Vendor", "C:\\", "C:/", r"C:\Tool\..", "C:", "C:Tool", "\\\\nas\\share\\",
             r"%ProgramFiles%\Tool", "Tool",
         )
         scanner.applications = [Application(name="x", install_location=path) for path in measured + others]
-        with mock.patch.object(scanner_module.os.path, "isdir", return_value=True), \
-                mock.patch.object(scanner, "_measure_directory_size_kb", return_value=2048) as measure:
+        with mock.patch.object(scanner, "_measure_directory_size_kb", return_value=(2048, True)) as measure:
             scanner._apply_measured_sizes()
 
-        self.assertEqual([call.args[0] for call in measure.call_args_list], list(measured))
+        self.assertEqual({call.args[0] for call in measure.call_args_list}, {measured[0], measured[2]})
+        self.assertEqual(measure.call_count, 2)
         self.assertEqual([bool(app.measured_size) for app in scanner.applications], [True] * 3 + [False] * len(others))
 
     def test_registry_scan_offers_no_uninstall_where_windows_hides_its_own(self):
@@ -1433,32 +1433,30 @@ class ScannerTests(unittest.TestCase):
             (root / "nested").mkdir()
             (root / "nested" / "beta.bin").write_bytes(b"b" * 2048)
 
-            self.assertEqual(ApplicationScanner()._measure_directory_size_kb(tmp), 3)
+            self.assertEqual(ApplicationScanner()._measure_directory_size_kb(tmp), (3, True))
 
-    def test_directory_size_measurement_skips_tree_over_file_limit(self):
+    def test_a_folder_over_the_file_limit_gives_what_was_counted(self):
         with tempfile.TemporaryDirectory() as tmp:
             for name in ("alpha.bin", "beta.bin", "gamma.bin"):
-                Path(tmp, name).write_bytes(b"x")
+                Path(tmp, name).write_bytes(b"x" * 1024)
 
             scanner = ApplicationScanner()
-            with mock.patch.object(scanner_module, "DIRECTORY_SIZE_MAX_FILES", 2), mock.patch.object(
-                scanner, "_log_warning"
-            ) as warning:
-                self.assertEqual(scanner._measure_directory_size_kb(tmp), 0)
+            for limit, expected in ((2, (2, False)), (3, (3, True))):
+                with mock.patch.object(scanner_module, "DIRECTORY_SIZE_MAX_FILES", limit):
+                    self.assertEqual(scanner._measure_directory_size_kb(tmp), expected)
 
-            warning.assert_called_once()
-            self.assertIn("file limit", warning.call_args.args[0])
-
-    def test_directory_size_measurement_skips_tree_over_time_limit(self):
+    def test_a_folder_over_the_time_limit_gives_what_was_counted(self):
         with tempfile.TemporaryDirectory() as tmp:
-            scanner = ApplicationScanner()
-            with mock.patch.object(scanner_module, "DIRECTORY_SIZE_MAX_SECONDS", 1.0), mock.patch.object(
-                scanner_module, "monotonic", side_effect=[0.0, 2.0]
-            ), mock.patch.object(scanner, "_log_warning") as warning:
-                self.assertEqual(scanner._measure_directory_size_kb(tmp), 0)
+            for name in ("alpha.bin", "beta.bin", "gamma.bin"):
+                Path(tmp, name).write_bytes(b"x" * 1024)
 
-            warning.assert_called_once()
-            self.assertIn("time limit", warning.call_args.args[0])
+            scanner = ApplicationScanner()
+            for deadline in ((), (0.75,)):
+                clock = [0.0, 0.5, 0.8 if deadline else 1.0]
+                with self.subTest(deadline=deadline), \
+                        mock.patch.object(scanner_module, "DIRECTORY_SIZE_MAX_SECONDS", 1.0), \
+                        mock.patch.object(scanner_module, "monotonic", side_effect=clock):
+                    self.assertEqual(scanner._measure_directory_size_kb(tmp, *deadline), (1, False))
 
 
 class ProgramLookupTests(unittest.TestCase):

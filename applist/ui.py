@@ -845,7 +845,7 @@ class AppListWindow(ctk.CTk):
             "architecture": ("Arch", 80),
             "install_location": ("Location", 280),
             "registry_key": ("Registry Key", 320),
-            "measured_size": ("Measured Size", 110),
+            "measured_size": ("Measured Size", 150),
             "bloatware": ("Bloatware", 140),
             "startup_impact": ("Startup Hint", 120),  # saved column layouts know it by this older key
         }

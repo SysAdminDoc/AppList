@@ -39,7 +39,7 @@ A Windows application inventory tool for scanning, cataloging, comparing, and ex
 - WSL distribution inventory
 - Rows of their own for winget packages that no other source lists
 - OEM bloatware flagging with curated publisher signatures, for programs and Store apps but not drivers or services
-- Measured directory size alongside estimated size
+- Measured directory size alongside estimated size, with "More than" for folders too big to count in 2 seconds
 
 ### Detailed Information Captured
 - Application name, publisher, version, install date, last-used date, source, type, architecture, and size
@@ -172,6 +172,8 @@ Each entry needs a `name` or an `id`. In names, IDs and publishers, `*` stands f
 The exit code is 0 when every requirement is met, 1 when one isn't, and 2 when the file can't be used.
 
 `--redact` applies to every export writer, restore-bundle member, emitted diagnostics sidecar, and diff output. Without it, JSON, Markdown, and HTML include the local machine label by design.
+
+A scan can leave out its slower steps. `--skip-network` turns off winget, `--skip-hashing` the SHA-256 hashes, `--skip-last-used` the last-used dates, and `--skip-sizes` measuring folders, which stops by itself after 60 seconds.
 
 Sources for `--include`: `registry`, `store`, `program_files`, `chocolatey`, `scoop`, `pip`, `startup`, `portable`, `drivers`, `features`, `wsl`, `services`, `scheduled_tasks`, `provisioned`, `winget`. There are three groups too. `all` is the default, `desktop` covers the registry and Program Files, and `debloat` covers Store apps, provisioned packages, services, scheduled tasks and startup items.
 
